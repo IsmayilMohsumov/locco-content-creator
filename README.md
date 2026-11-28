@@ -1,49 +1,52 @@
-# locco
+# locco content creator
 
-A personal AI app for the Mac. Chat, image and video generation, a video editor, and a writer for short series and product ads, all in one window. Every model is paid per use from one [kie.ai](https://kie.ai) key, so there are no subscriptions.
+A personal AI app for the Mac that helps you make short vertical videos (Reels). It started as [locco](https://github.com/bbzdadem/locco) (chat, image and video generation, a video editor, series and ads, all in one window; MIT licensed) and adds a **Reel studio** on top:
 
-Your chats, media and keys stay on your Mac. The models run in the cloud through kie.ai.
+- **Reference Board**: import reference videos (or paste a public Instagram Reel link), capture the exact frames you like, group them into categories with notes about what you liked and why, and export one PDF for Claude. Works on your Mac with no API key.
+- **Video Workspace**: after an export, a chat-style page with the prompt that teaches Claude your style and a composer that turns your video idea into a ready-to-paste prompt.
+- **Skills, Montage and Silent preview** (inside a project's Reels): turn reference material into reusable editing rules, plan a Reel scene by scene against those rules, and render a silent 1080×1920 MP4 preview locally with Three.js.
 
-- [What's in it](#whats-in-it)
-- [Getting started](#getting-started)
+Your chats, boards, videos and keys stay on your Mac. Claude and the other models you choose run in the cloud only when you use a feature that needs them.
+
+- [Quick start](#quick-start)
 - [Keys and settings](#keys-and-settings)
-- [Using locco](#using-locco)
-- [Models](#models)
+- [The Reel studio workflow](#the-reel-studio-workflow)
+- [Reference Board](#reference-board)
+- [Video Workspace](#video-workspace)
+- [Skills, Montage and Silent preview](#skills-montage-and-silent-preview)
+- [The original locco sections](#the-original-locco-sections)
 - [Where your data lives](#where-your-data-lives)
 - [Development](#development)
 - [Contributing](#contributing)
 - [License](#license)
 
-## What's in it
-
-| Section | What it does |
-|---|---|
-| **Chat** | Talk to Claude, GPT and Gemini, and switch models in the middle of a chat. Attach images and PDFs. Ask for a picture or a video and locco makes it in the chat. |
-| **Agent mode** | A chat that works through a bigger request on its own, step by step, within a spending limit you set. |
-| **Projects** | Folders for chats that share instructions and files. |
-| **Create** | An image, video and audio studio with a gallery of everything you've made. |
-| **Series** | Write a short series episode by episode, then take each one from script to finished video. |
-| **Ads** | Write video ads from a product brief, including a Viral mode built around scroll-stopping hooks. |
-| **Edit** | A timeline video editor with text, captions, sound and export to MP4. |
-
-## Getting started
+## Quick start
 
 ### Requirements
 
-- A Mac with Apple silicon (M1 or later)
-- [Node.js](https://nodejs.org) 22 or later
-- A [kie.ai](https://kie.ai) account and API key, with some credits on it
+- A Mac (developed and tested on Apple silicon)
+- [Node.js](https://nodejs.org) 22 or later, with npm
+- Optional, only for the features that need them:
+  - a **Claude API key** from [platform.claude.com](https://platform.claude.com) for Skills, the Montage plan, the silent preview and the optional AI helpers
+  - **Python 3.9+** for local speech transcription (the one that ships with the Xcode command line tools is enough)
+  - **yt-dlp** for importing Instagram Reels (Locco can install it for you from inside the app)
+
+ffmpeg and Three.js come bundled with `npm install`; there is nothing else to install to use the Reference Board.
 
 ### Run it from source
 
 ```bash
-git clone https://github.com/bbzdadem/locco.git
-cd locco
+git clone https://github.com/IsmayilMohsumov/locco-content-creator.git
+cd locco-content-creator
 npm install
 npm run dev
 ```
 
-The app opens in a window. Go to **Settings** (bottom of the sidebar) and paste your kie.ai key.
+The app opens in a window.
+
+**Using it from a terminal that sets `ELECTRON_RUN_AS_NODE`** (some editors' terminals do): start it with `env -u ELECTRON_RUN_AS_NODE npm run dev`, otherwise Electron runs as plain Node and no window appears.
+
+**To try it right away:** click **Reference Board** in the sidebar, then **Upload videos** and choose a few MP4s. No key or account is needed for that part.
 
 ### Install it as an app
 
@@ -53,28 +56,105 @@ npm run install-app
 
 This builds `locco.app`, copies it into `/Applications` and opens it. The build isn't code-signed, so the first time macOS may say it can't check the app. Right-click it in Applications, choose **Open**, then confirm.
 
+### Check your setup
+
+```bash
+npm run typecheck
+npm run check
+```
+
+`npm run check` ends with "All checks passed."
+
 ## Keys and settings
 
-All keys are entered in **Settings** inside the app. They're encrypted with the macOS keychain (Electron `safeStorage`) and saved on your Mac, never in this repo.
+Keys are entered in **Settings** (bottom of the sidebar). They're encrypted with the macOS keychain (Electron `safeStorage`) and saved only on your Mac. **No key is stored in this repository, and none is needed to run the Reference Board.**
 
-| Setting | Needed? | What it's for |
+| Setting | Needed for | Notes |
 |---|---|---|
-| kie.ai API key | Yes | Every chat model and every image, video and music model |
-| ElevenLabs API key | No | Your own ElevenLabs voices, sound effects, music and voice isolation, and character voices in Series |
-| Claude API key | No | Sends every Claude call straight to Anthropic, billed to your Anthropic account, instead of through kie.ai. Ad scripts are reviewed by Claude Opus 5.5, and GPT 6 Sol steps in if that fails. |
-| About you | No | A few lines every chat knows about you |
-| Default chat model | No | The model a new chat starts with |
-| Agent budget per run | No | The most one agent run may spend (default $2) |
+| Claude API key | Skill drafting, the Montage plan, the silent preview's scene script, and the Reference Board's optional AI helpers (Refine goal, category AI mode, video prompt). Also sends chat calls to Claude straight to Anthropic. | Calls go directly to Anthropic and are billed to your Anthropic account. Saving it checks the key first. |
+| ElevenLabs API key (optional) | Voice generation, sound effects and music in the original sections | Not used by the Reel studio. |
+| kie.ai API key | The original sections: Create, Series, Ads, Edit's generated media, and non-Claude chat models | The field is no longer in the Settings dialog. For development, start the app with `KIE_API_KEY=your-key npm run dev`. The Reel studio does not use it. |
 
-Settings also shows what you've spent in the last 30 days, broken down by model. Your kie.ai credit balance is at the bottom of the sidebar and turns into a warning when it runs low.
+Settings also holds a few advanced options (a short "About you", the default chat model) under **Advanced**.
 
-For development you can put your kie.ai key in a `.env` file at the project root instead. That file is ignored by git.
+Never commit keys, `.env` files or anything from your app data folder; `.gitignore` already excludes `.env` files.
 
-```
-KIE_API_KEY=your-key
-```
+## The Reel studio workflow
 
-## Using locco
+1. **Collect references.** Open **Reference Board**. Create a board per topic (for example "Gym" and "Map"). Import videos, scrub to a moment, **Add frame**, tick frames and group them into categories with notes.
+2. **Say what the board is for.** Write the **Board goal** (what kind of videos you want and what the references should teach). Optionally use **Refine with AI**.
+3. **Export the board.** **Export board** saves one PDF and opens the board's **Video Workspace**.
+4. **Teach Claude your style.** In the workspace press **Copy prompt for Claude**, open Claude on the web, attach the PDF and the source videos, paste the prompt, and save the skill it writes.
+5. **Make your first video.** Back in the workspace, type the video idea (or narration), optionally the skill's name, and **Generate video prompt**. Copy the reply into the same Claude chat. Claude makes the video there; Locco only prepares the prompts.
+
+Inside a project, Reels can instead be planned and previewed locally (see [Skills, Montage and Silent preview](#skills-montage-and-silent-preview)).
+
+## Reference Board
+
+Open it from the sidebar (below **Edit**). It keeps any number of saved boards.
+
+- **Boards.** Pick a board from the list at the top, create one with **New board**, rename with the pencil. Each board has its own goal, videos, frames, categories, notes and latest PDF export. Everything is saved as you work, including before the first export. Anything saved before boards existed lives in a board called "My Reference Board".
+- **Videos.** **Upload videos** copies MP4 or MOV files into Locco's storage, so they stay if you move the originals. A compact picker above the player switches between a board's videos, and a strip of one-second thumbnails seeks the player.
+- **Capture frames.** Play or scrub to a moment and press **Add frame**. The frame on screen is saved at the video's own resolution, with its real timestamp (hundredths of a second when it falls between seconds). **Selected frames** on the right shows only the active video's frames.
+- **Categories.** Tick frames, **Create category**, add a note about what you liked and why. A frame can be in several categories, and a category can hold frames from several videos of the same board. **Categories** is collapsible and remembers whether it was open. Optionally use **AI mode** in the category form: your rough note and the ticked frames (resized copies, up to 20) are sent to Claude, and you review the name and description before saving.
+- **Board goal.** Printed at the start of the exported PDF. **Refine with AI** (optional) sends only the goal text and shows a suggestion for you to accept or ignore.
+- **Import from Instagram.** Paste a public Reel link. Locco downloads it with yt-dlp on your Mac, converts it so QuickTime can open it (MP4, H.264 video, AAC audio; compatible streams are copied untouched), and adds it to the open board. If yt-dlp isn't installed, **Install yt-dlp** downloads the official standalone build from GitHub into Locco's `tools` folder after checking its published checksum (`brew install yt-dlp` also works). Private posts or posts Instagram only shows to logged-in users can't be imported; Locco then says so and shows the manual route (download the video yourself and use **Upload videos**). No Claude call is made by importing.
+- **Export board.** Saves one PDF, built locally with Electron's PDF printing: the goal, then each category's name, note (as real text) and frames at full resolution, grouped by source video in time order, each labelled with the filename and timestamp. A board that would exceed 100 pages is refused with advice on what to remove.
+
+Everything on the board works without any API key. Only the clearly labelled AI helpers use your Claude key, and only when you press their button.
+
+## Video Workspace
+
+A successful export opens the board's workspace, a full-width page:
+
+- A message that the reference is ready, with **Open PDF** and **Copy prompt for Claude** (the prompt that teaches Claude your style, built from the goal in that export; expand it to read it).
+- A composer at the bottom: **What video do you want to create with this skill?** plus an optional **Claude skill name** (for example `/map-explainer-reel`). The name is used exactly; if you leave it blank the prompt says "the skill we just saved in this chat".
+- Your idea appears as your message and the generated video prompt as the reply, which you can edit and copy. Narration you write is kept word for word, and for historical, statistical or disputed topics the prompt asks Claude to verify facts with reliable sources and use neutral wording.
+- **Back to board** returns to the editor; **Open video workspace** in the board's toolbar comes back without exporting again. The latest idea, skill name and prompt are saved with the board and are there after a restart.
+
+Only submitting an idea calls Anthropic, and it sends just your idea, the skill name and that board's goal, category names and notes (no images, videos, PDF contents or other boards). Opening the workspace, opening the PDF and copying prompts make no API call.
+
+## Skills, Montage and Silent preview
+
+These live inside a project's **Reels** (create a project, then **New Reel**).
+
+### Skills
+
+Each project has a **Skills** section for turning reference videos into reusable editing rules: import screenshots into the Inspiration Board, group them into named categories with notes, import the original MP4s, then **Create Skill Draft**. Claude gets the whole board, your notes, frames sampled from each video and a word-timed transcript of what is said, writes editing rules with a narration-to-edit example, and tells you what it could and couldn't use. Nothing is saved until you approve it. Drafting needs only a **Claude key**; importing, organizing, playing videos and writing rules by hand need no keys. Music and sound effects are not analyzed.
+
+#### Local transcription (faster-whisper)
+
+Speech in the reference videos is transcribed on your Mac with [faster-whisper](https://github.com/SYSTRAN/faster-whisper). Nothing is uploaded and no key is needed. Word times are estimates. Without it, a draft is still made from the board, notes and frames, and the draft says which videos have no transcript and why.
+
+One-time setup, inside locco:
+
+1. Open a skill and find **Local transcription**.
+2. Pick a model and press **Set up local transcription**. It creates a Python environment, installs faster-whisper and downloads the model, which takes a few minutes and about 1.7 GB for the default. The Python that comes with the Xcode command line tools (3.9) is enough; if locco says Python wasn't found, run `brew install python` and press the button again.
+3. **Large v3 Turbo** (about 1.6 GB) is the default and the better choice for Azerbaijani. **Small** (about 0.5 GB) is faster and less accurate.
+4. Set the language spoken in the videos, or leave it on automatic detection. Press **Transcribe videos** to try it without drafting.
+
+Transcripts are kept with the skill and reused until the language setting or the video changes. Setup only needs internet while it installs and downloads; transcribing works offline. To keep the environment and models somewhere else (an external drive, say), start locco with `LOCCO_WHISPER_DIR=/path/to/folder`.
+
+### Montage plan (Reels)
+
+Open a Reel and switch from **Chat** to **Montage**. Choose one of the project's approved skills, write or paste the exact narration and the visual brief, and press **Confirm brief**. **Create Montage Plan** then asks Claude (your Claude key) for a scene-by-scene plan that follows the skill's approved rules.
+
+- The narration is never rewritten. Claude only says where each scene ends; Locco cuts the scenes out of your confirmed text, so every scene is word for word.
+- Each scene shows what appears on screen, the exact words whose being spoken triggers the change, the assets needed, any reusable visual elements and an optional Three.js scene description. Everything except the narration is editable.
+- Timing is provisional: it's estimated from the word count (at the pace of the skill's reference videos if they were transcribed) and labelled as such. A voiceover will set the real timing in a later step.
+- **Reusable visual elements** are described once per project and can be attached to scenes of any Reel in it. Claude may suggest new ones, which you can add with one click.
+- **Approve plan** locks it. It's saved with the Reel and is still there after a restart; **Reopen for editing** unlocks it. An approved plan can be rendered as a silent preview (next section). Voiceover and the final export are not part of this version.
+
+The plan request contains only the confirmed brief, the chosen skill's approved rules and example, and that project's instructions and elements: no chat history, no other skill, no other project.
+
+### Silent preview
+
+Once a Reel's montage plan is approved, **Montage → 4 · Silent preview → Render silent preview** makes a 1080×1920 MP4 with no audio track. Claude writes a scene script from the plan once (the only Anthropic call; model and token usage are listed under the video) and it is saved, so rendering again reuses it. Three.js draws the frames in a hidden window and ffmpeg encodes them. Timing is the plan's provisional word timing. No ElevenLabs key or MP3 is needed. Voiceover and audio alignment are not part of this version.
+
+## The original locco sections
+
+These come from the original locco app and need a kie.ai key (see [Keys](#keys-and-settings)).
+
 
 ### Chat
 
@@ -197,9 +277,9 @@ Everything is stored in the app's data folder on your Mac:
 ~/Library/Application Support/locco/
 ```
 
-That folder holds the database (`locco.db`, SQLite) with your chats, projects, series, edits and encrypted keys, along with a `media` folder of everything you've made and an `uploads` folder of files you've attached. Delete the folder to start fresh.
+That folder holds the database (`locco.db`, SQLite) with your chats, projects, skills, series, edits and encrypted keys, along with a `media` folder of everything you've made, an `uploads` folder of files you've attached (including skill screenshots and videos), a `skills` folder with a readable `SKILL.md` for each saved skill, and a `whisper` folder with the local transcription environment and model once you've set it up. Delete the folder to start fresh.
 
-Nothing is sent anywhere except the requests to the services you use: kie.ai, and ElevenLabs or Anthropic if you've added those keys.
+Nothing is sent anywhere except the requests to the services you use: Anthropic (your Claude key), kie.ai and ElevenLabs if you use those sections, GitHub only if you press **Install yt-dlp**, and Instagram only when you import a Reel. Reference Board boards live in the same database, with their videos in `uploads`, thumbnails, captured frames and previews in `media`, and the tools Locco installs for you in `tools`.
 
 ## Development
 
@@ -234,8 +314,18 @@ src/main/       Electron main process
   series.ts       Series and ad writing, scenes, voice timing, the cut
   editor.ts       Edit projects, thumbnails, the ffmpeg export
   db.ts           The SQLite database
+  skills.ts       Skills: board, categories, reference videos, drafting rules
+  whisper.ts      Local faster-whisper transcription
+  montage.ts      Reel montage plans and reusable visual elements
+  preview.ts      Silent preview: scene script, Three.js render, ffmpeg encode
+  refboard.ts     Reference Board: boards, videos, thumbnails, frames, categories
+  refexport.ts    Reference Board PDF export
+  refai.ts        Optional Claude helpers on the Reference Board
+  instagram.ts    Instagram import with yt-dlp
+  normalize.ts    Makes imported video QuickTime-compatible
 src/preload/    The bridge the window uses to call the main process
-src/renderer/   The React interface (one file per section: Chat, Create, Series, Episode, Studio for Edit, Settings…)
+src/renderer/   The React interface (one file per section: Chat, Create, Series, Episode, Studio for Edit, Settings, Skill, Montage, RefBoard, VideoWorkspace…)
+                  preview.html + src/preview/  the hidden page that draws a silent preview with Three.js
 src/shared/     Code both sides use: types, models, prices, ad formats, timeline logic
 scripts/        Model sync and self-checks
 design/         The app icon and logo sources
@@ -256,3 +346,4 @@ Never commit API keys, `.env` files or anything from your app data folder.
 ## License
 
 [MIT](LICENSE)
+

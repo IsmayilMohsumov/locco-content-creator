@@ -1,12 +1,13 @@
-import { ArrowUp, Brain, Check, ChevronDown, Clapperboard, Copy, FileDown, FileText, Folder, FolderOpen, Image, LoaderCircle, Mic, Music, Paperclip, Pause, Pencil, RotateCcw, Route, Square, TriangleAlert, Volume2, X } from 'lucide-react'
+import { ArrowUp, Brain, Check, ChevronDown, Clapperboard, Film, Copy, FileDown, FileText, Folder, FolderOpen, Image, LoaderCircle, Mic, Music, Paperclip, Pause, Pencil, RotateCcw, Route, Square, TriangleAlert, Volume2, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { bestFor, CHAT_MODELS, chatModel, withBest } from '../../shared/models'
 import { estimate, priceLabel, USD_PER_CREDIT } from '../../shared/prices'
 import type { Attachment, Chat, Message, Project, Task, ToolCall } from '../../shared/types'
 import { ACCEPT_CHAT, api, errMsg, fmtCredits, load, mediaUrl, save, toAttachments } from './lib'
 import { Markdown, useCopy } from './Markdown'
+import { MontagePanel } from './Montage'
 import { elapsed, isVideo, Media, ratioOf, useNow } from './Create'
-import { Header, IconButton, SelectChip } from './ui'
+import { ErrorText, Header, IconButton, SelectChip } from './ui'
 
 type HeaderProps = { collapsed: boolean; onExpand: () => void }
 
@@ -31,6 +32,7 @@ export function ChatView({ chatId, chat, project, draft, defaultModel, header, o
   const [thinking, setThinking] = useState(() => load('thinking', false))
   const [agent, setAgent] = useState(() => load('agent', false))
   const [error, setError] = useState('')
+  const [tab, setTab] = useState<'chat' | 'montage'>('chat')
   const scroller = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
   const buf = useRef({ text: '', thinking: '' })
@@ -152,14 +154,58 @@ export function ChatView({ chatId, chat, project, draft, defaultModel, header, o
       <Folder size={14} /> {project.name}
     </button>
   )
+  const reel = chat?.kind === 'reel'
+  // A Reel shows what it can see, so nothing from other chats or projects is a surprise.
+  const scopeNote = reel && project && (
+    <p className="mx-auto w-full max-w-3xl px-6 pb-1 text-[12px] text-faint">
+      Sees this Reel's messages and attachments, {project.name}'s instructions and {project.files.length} shared file{project.files.length === 1 ? '' : 's'}. Nothing else.
+    </p>
+  )
+  // A Reel switches between its chat and its montage plan.
+  const lastReply = [...messages].reverse().find((x) => x.role === 'assistant' && !x.error && x.text.trim())?.text ?? ''
+  const reelTabs = reel && (
+    <span className="no-drag ml-2 inline-flex shrink-0 rounded-full border border-line p-0.5 text-[13px]" role="tablist">
+      {(['chat', 'montage'] as const).map((t) => (
+        <button key={t} type="button" role="tab" id={`tab-${t}`} aria-selected={tab === t} onClick={() => setTab(t)}
+          className={`h-7 rounded-full px-3 ${tab === t ? 'bg-inverse font-medium text-on-inverse' : 'text-muted hover:text-fg'}`}>
+          {t === 'chat' ? 'Chat' : 'Montage'}
+        </button>
+      ))}
+    </span>
+  )
+  if (reel && tab === 'montage' && project && chat)
+    return (
+      <div className="flex h-full flex-col">
+        <Header {...header}>
+          {projectLink}
+          <span className="text-faint">/</span>
+          <span className="inline-flex items-center gap-1.5 truncate font-medium select-none"><Film size={14} className="shrink-0 text-muted" />{chat.title}</span>
+          {reelTabs}
+        </Header>
+        <MontagePanel chat={chat} project={project} lastReply={lastReply} onOpenProject={onOpenProject} />
+      </div>
+    )
   if (!messages.length && !live)
     return (
       <div className="flex h-full flex-col">
-        <Header {...header}>{projectLink}</Header>
+        <Header {...header}>
+          {projectLink}
+          {reel && projectLink && <span className="text-faint">/</span>}
+          {reel && <span className="inline-flex items-center gap-1.5 truncate font-medium select-none"><Film size={14} className="shrink-0 text-muted" />{chat.title}</span>}
+          {reelTabs}
+        </Header>
         <div className="flex flex-1 flex-col items-center justify-center px-6 pb-[14vh]">
-          <h1 className="mb-8 text-center text-[28px] font-semibold tracking-tight">{greeting()}</h1>
+          {reel ? (
+            <div className="mb-8 text-center">
+              <h1 className="text-[28px] font-semibold tracking-tight">{chat.title}</h1>
+              <p className="mt-2 text-muted">Work out the idea, the exact narration and the visual beats here.</p>
+            </div>
+          ) : (
+            <h1 className="mb-8 text-center text-[28px] font-semibold tracking-tight">{greeting()}</h1>
+          )}
           <div className="w-full max-w-3xl">{composer}</div>
-          {error && <p className="mt-3 text-danger">{error}</p>}
+          {scopeNote}
+          {error && <p className="mt-3 text-danger"><ErrorText text={error} /></p>}
         </div>
       </div>
     )
@@ -170,7 +216,8 @@ export function ChatView({ chatId, chat, project, draft, defaultModel, header, o
       <Header {...header}>
         {projectLink}
         {projectLink && <span className="text-faint">/</span>}
-        <span className="truncate font-medium select-none">{chat?.title ?? 'New chat'}</span>
+        <span className="inline-flex items-center gap-1.5 truncate font-medium select-none">{reel && <Film size={14} className="shrink-0 text-muted" />}{chat?.title ?? 'New chat'}</span>
+        {reelTabs}
         {chat && (
           <IconButton title="Export as Markdown" className="no-drag ml-auto" onClick={() => api.exportChat(chatId).catch((e) => setError(errMsg(e)))}>
             <FileDown size={16} />
@@ -217,13 +264,14 @@ export function ChatView({ chatId, chat, project, draft, defaultModel, header, o
           )}
           {error && (
             <p className="flex items-center gap-2 text-danger">
-              <TriangleAlert size={15} /> {error}
+              <TriangleAlert size={15} /> <span><ErrorText text={error} /></span>
             </p>
           )}
         </div>
       </div>
       <div className="px-6 pb-4">
         <div className="mx-auto max-w-3xl">{composer}</div>
+        {scopeNote}
         <p className="mt-2 text-center text-xs text-faint select-none">locco can make mistakes. Check important answers.</p>
       </div>
     </div>
@@ -422,7 +470,7 @@ function AssistantMessage({ message, streaming, isLast, onRegenerate, tasks = {}
       {message.error && (
         <div className="flex items-start gap-2 rounded-xl border border-line px-3 py-2.5 text-[13px]">
           <TriangleAlert size={15} className="mt-0.5 shrink-0 text-danger" />
-          <span className="flex-1">{message.error}</span>
+          <span className="flex-1"><ErrorText text={message.error} /></span>
           {isLast && (
             <button type="button" onClick={onRegenerate} className="font-medium underline underline-offset-2">
               Try again
@@ -536,13 +584,14 @@ function Composer({ busy, autoFocus, draftKey, initialFiles, model, onModel, thi
   }, [text])
 
   async function add(list: FileList | File[]) {
-    const added = await toAttachments(list, ACCEPT_CHAT)
+    const added = await toAttachments(list, ACCEPT_CHAT, draftKey)
     setNote(added.length < list.length ? 'Only images and PDFs can be attached.' : '')
     setFiles((f) => [...f, ...added.filter((a) => !f.some((x) => x.file === a.file))])
   }
 
   function submit() {
     if (busy || (!text.trim() && !files.length)) return
+    drafts.delete(draftKey) // the first message swaps the layout and remounts this box, which would reload the sent draft
     onSend(text.trim(), files)
     setText('')
     setFiles([])

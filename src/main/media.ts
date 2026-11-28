@@ -19,10 +19,12 @@ export const pathOf = (ref: Ref) => {
 }
 
 // Attachments are stored by content hash, so the same file dropped twice is kept once.
-export async function saveUpload(name: string, mime: string, bytes: Uint8Array): Promise<Attachment> {
+// scope: the chat it's added in, so a Reel can tell its own files from another chat's.
+export async function saveUpload(name: string, mime: string, bytes: Uint8Array, scope?: string): Promise<Attachment> {
   const file = createHash('sha256').update(bytes).digest('hex').slice(0, 32) + (extname(name).toLowerCase() || extOf(mime))
   const path = join(dirs.uploads, file)
   if (!existsSync(path)) await writeFile(path, bytes)
+  if (scope) db.prepare('INSERT OR IGNORE INTO upload_scopes (file, scope) VALUES (?, ?)').run(file, scope)
   return { kind: 'uploads', file, name, mime }
 }
 

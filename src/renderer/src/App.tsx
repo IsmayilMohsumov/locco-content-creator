@@ -5,12 +5,15 @@ import { ChatView } from './Chat'
 import { Create } from './Create'
 import { api, load, save } from './lib'
 import { ProjectView } from './Project'
+import { RefBoardPage } from './RefBoard'
 import { SeriesView } from './Series'
+import { SkillView } from './Skill'
 import { StudioView } from './Studio'
 import { SettingsDialog, UsageDialog } from './Settings'
 import { Sidebar } from './Sidebar'
+import { OPEN_SETTINGS, WELCOME_WITHOUT_KEYS } from './ui'
 
-type View = { kind: 'chat'; id: string; draft?: Attachment[]; projectId?: string } | { kind: 'create' } | { kind: 'series' } | { kind: 'ads' } | { kind: 'edit'; id?: string } | { kind: 'project'; id: string }
+type View = { kind: 'chat'; id: string; draft?: Attachment[]; projectId?: string } | { kind: 'create' } | { kind: 'series' } | { kind: 'ads' } | { kind: 'edit'; id?: string } | { kind: 'refboard' } | { kind: 'project'; id: string } | { kind: 'skill'; id: string; projectId: string }
 
 export default function App() {
   const [view, setView] = useState<View>(() => ({ kind: 'chat', id: crypto.randomUUID() }))
@@ -39,7 +42,7 @@ export default function App() {
     api.settings().then((s) => {
       setSettings(s)
       if (s.hasKey) refreshCredits()
-      else setSettingsOpen(true)
+      if (!s.hasClaude && WELCOME_WITHOUT_KEYS) setSettingsOpen(true)
     })
     const offFocus = api.onFocus(refreshCredits)
     const offQuick = api.onQuick(() => newChat())
@@ -47,8 +50,10 @@ export default function App() {
       if (e.metaKey && e.key === 'n') (e.preventDefault(), newChat())
       if (e.metaKey && e.key === ',') (e.preventDefault(), setSettingsOpen(true))
     }
+    const onSettings = () => setSettingsOpen(true)
     addEventListener('keydown', onKey)
-    return () => (offFocus(), offQuick(), removeEventListener('keydown', onKey))
+    addEventListener(OPEN_SETTINGS, onSettings)
+    return () => (offFocus(), offQuick(), removeEventListener('keydown', onKey), removeEventListener(OPEN_SETTINGS, onSettings))
   }, [refreshChats, refreshProjects, refreshCredits, refreshVoices, newChat])
 
   const setSidebar = (v: boolean) => (setCollapsed(v), save('sidebarCollapsed', v))
@@ -64,7 +69,7 @@ export default function App() {
           chats={chats}
           projects={projects}
           activeId={view.kind === 'chat' ? view.id : null}
-          activeProjectId={view.kind === 'project' ? view.id : null}
+          activeProjectId={view.kind === 'project' ? view.id : view.kind === 'skill' ? view.projectId : null}
           createActive={view.kind === 'create'}
           seriesActive={view.kind === 'series'}
           onSeries={() => setView({ kind: 'series' })}
@@ -72,6 +77,8 @@ export default function App() {
           onAds={() => setView({ kind: 'ads' })}
           editActive={view.kind === 'edit'}
           onEdit={() => setView({ kind: 'edit' })}
+          refActive={view.kind === 'refboard'}
+          onRef={() => setView({ kind: 'refboard' })}
           credits={credits}
           lowBalance={lowBalance}
           onSelect={(id) => setView({ kind: 'chat', id })}
@@ -102,6 +109,17 @@ export default function App() {
           <SeriesView key={view.kind} ads={view.kind === 'ads'} header={header} onChanged={refreshCredits} onOpenEdit={(id) => setView({ kind: 'edit', id })} />
         ) : view.kind === 'edit' ? (
           <StudioView header={header} openId={view.id} onOpen={(id) => setView({ kind: 'edit', id })} />
+        ) : view.kind === 'refboard' ? (
+          <RefBoardPage header={header} />
+        ) : view.kind === 'skill' && projectOf(view.projectId) ? (
+          <SkillView
+            key={view.id}
+            skillId={view.id}
+            project={projectOf(view.projectId)!}
+            header={header}
+            onOpenProject={(id) => setView({ kind: 'project', id })}
+            onChanged={refreshProjects}
+          />
         ) : view.kind === 'project' && projectOf(view.id) ? (
           <ProjectView
             key={view.id}
@@ -109,7 +127,13 @@ export default function App() {
             chats={chats.filter((c) => c.projectId === view.id)}
             header={header}
             onNewChat={() => newChat(view.id)}
+            onNewReel={async (title) => {
+              const reel = await api.createReel(view.id, title)
+              await api.chats().then(setChats)
+              setView({ kind: 'chat', id: reel.id })
+            }}
             onOpenChat={(id) => setView({ kind: 'chat', id })}
+            onOpenSkill={(id) => setView({ kind: 'skill', id, projectId: view.id })}
             onChanged={refreshProjects}
             onDeleted={() => (refreshProjects(), refreshChats(), newChat())}
           />

@@ -1,23 +1,31 @@
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, nativeTheme, protocol, safeStorage, session, shell, systemPreferences } from 'electron'
-import { createReadStream, existsSync } from 'node:fs'
+import { appendFileSync, createReadStream, existsSync, readFileSync } from 'node:fs'
 import { copyFile, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { chatModel, ELEVEN_VOICES, setElevenVoices } from '../shared/models'
 import type { Attachment, Character, ChatEvent, EditProject, GenerateRequest, MediaKind, Project, ProjectRender, Ref, RenderRequest, Scene, SendRequest, Series, Settings } from '../shared/types'
 import {
-  cancelCall, deleteChat, deleteProject, enhancePrompt, exportMarkdown, getMessages, listChats, listProjects, moveChat, pinChat, regenerate,
+  cancelCall, createReel, deleteChat, deleteProject, enhancePrompt, exportMarkdown, getMessages, listChats, listProjects, moveChat, pinChat, regenerate,
   renameChat, runCall, saveProject, searchChats, send, stopChat,
 } from './chat'
 import { dirs, getSetting, openDb, setSetting, usage } from './db'
 import { cover, deleteProject as deleteEdit, extractSound, getVersion, listProjects as listEdits, listVersions, renderProject, saveProject as saveEdit, saveVersion, sound, SOUNDS, thumb, waveform, wordsIn } from './editor'
 import { addVoice, allVoices, hasElevenKey, setElevenKey } from './eleven'
 import { checkClaudeKey, hasClaudeKey, setClaudeKey } from './claude'
-import { credits, setKey } from './kie'
+import { credits, hasKey as hasKieKey, setKey } from './kie'
 import { mimeOf, pathOf, saveUpload } from './media'
 import {
   deleteCharacter, deletedSeries, deleteSeries, listCharacters, listSeries, mediaSeconds, render, restoreSeries, reviseScript, saveCharacter, saveSeries,
   directScript, improveScene, improveSummary, writeRecap, writeScript, planAds, reviewScript, voiceTrack, writeAds, writeSeries } from './series'
+import { addBoard, addVideos, approveDraft, createSkill, deleteCategory, deleteSkill, deleteSkillsOf, discardDraft, draftSkill, editDraft, listSkills, removeBoard, removeVideo, renameSkill, saveCategory, setInstructions, setLanguage, skillFile, skillInputs, startManual, stopDraft, transcribeVideos, whereIs } from './skills'
+import { acceptSuggestion, approvePlan, confirmBrief, createPlan, deleteElement, editScene, getMontage, listElements, mergeScene, reopenPlan, saveBrief, saveElement, stopPlan } from './montage'
+import { exportBoard } from './refexport'
+import { cancelImport, ImportCanceled, importReel, installYtdlp, runningImport, sweepTemp, ytdlpStatus } from './instagram'
+import { draftCategory, generateVideoPrompt, refineGoal } from './refai'
+import { saveVideoPrompt, createBoard, listBoards, renameBoard, saveGoal, deleteCategory as deleteRefCategory, saveCategory as saveRefCategory, addFrame, addVideos as addRefVideos, removeFrame, removeVideo as removeRefVideo, setProgressListener, view as refView, ensureThumbs } from './refboard'
+import { previewView, renderPreview, stopPreview } from './preview'
+import { setupWhisper, whisperStatus } from './whisper'
 import { addFootage, generate, listTasks, removeTask, starTask, startPoller, transcribe } from './tasks'
 
 let win: BrowserWindow | null = null
@@ -27,7 +35,13 @@ let keySource: Settings['keySource'] = null
 protocol.registerSchemesAsPrivileged([{ scheme: 'locco', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }])
 
 const decrypt = async (b64: string) => (await safeStorage.decryptStringAsync(Buffer.from(b64, 'base64'))).result
-const encrypt = async (text: string) => (await safeStorage.encryptStringAsync(text)).toString('base64')
+const encrypt = async (text: string) => {
+  try {
+    return (await safeStorage.encryptStringAsync(text)).toString('base64')
+  } catch (e) {
+    throw new Error(`locco couldn’t store the key in the macOS Keychain (${(e as Error).message}). Allow Keychain access and try again.`)
+  }
+}
 
 // The ElevenLabs key and its voices. Voices load in the background so startup doesn't wait on ElevenLabs.
 async function loadElevenKey() {
@@ -92,7 +106,9 @@ function createWindow() {
   win.on('focus', () => win?.webContents.send('focus'))
   // Links open in your browser, never inside the app.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/.test(url)) void shell.openExternal(url)
+    // LOCCO_TEST_OPEN_LOG: automated checks record the link instead of opening a browser; not set in normal use.
+    if (process.env.LOCCO_TEST_OPEN_LOG && /^https?:/.test(url)) appendFileSync(process.env.LOCCO_TEST_OPEN_LOG, url + '\n')
+    else if (/^https?:/.test(url)) void shell.openExternal(url)
     return { action: 'deny' }
   })
   win.webContents.on('will-navigate', (e, url) => {
@@ -111,6 +127,7 @@ app.whenReady().then(async () => {
   await loadKey()
   await loadElevenKey()
   await loadClaudeKey()
+  sweepTemp()
 
   protocol.handle('locco', async (req) => {
     const { host, pathname } = new URL(req.url)
@@ -133,33 +150,31 @@ app.whenReady().then(async () => {
   })
 
   ipcMain.handle('settings:get', settings)
+  // Each field is optional and only what's sent changes. A blank key never touches a saved one (null removes the Claude key).
+  // Every key sent is checked before anything is saved, so a refused key leaves nothing half-saved; each is stored encrypted
+  // before it's used, so what the app shows as configured is what survives a restart.
   ipcMain.handle('settings:set', async (_e, s: { apiKey?: string; elevenKey?: string; claudeKey?: string | null; about?: string; model?: string; agentBudget?: number }) => {
-    if (s.elevenKey?.trim()) {
-      const k = s.elevenKey.trim()
-      const list = await allVoices(k) // throws a readable error if ElevenLabs refuses the key, before anything is saved
-      setElevenKey(k)
-      setElevenVoices(list)
-      setSetting('elevenKey', await encrypt(k))
+    const eleven = s.elevenKey?.trim()
+    const claude = typeof s.claudeKey === 'string' ? s.claudeKey.trim() : ''
+    const kie = s.apiKey?.trim()
+    const voices = eleven ? await allVoices(eleven) : undefined // throws a readable error if ElevenLabs refuses the key
+    if (claude) await checkClaudeKey(claude)
+    if (kie) {
+      setKey(kie)
+      await credits() // throws a readable error if the key is wrong
     }
-    if (s.claudeKey === null) (setClaudeKey(''), setSetting('claudeKey', ''))
-    else if (s.claudeKey?.trim()) {
-      await checkClaudeKey(s.claudeKey)
-      setClaudeKey(s.claudeKey)
-      setSetting('claudeKey', await encrypt(s.claudeKey.trim()))
-    }
-    if (s.apiKey !== undefined) {
-      const k = s.apiKey.trim()
-      setKey(k)
-      await credits() // throws a readable error if the key is wrong, before anything is saved
-      setSetting('apiKey', await encrypt(k))
-      keySource = 'saved'
-    }
+    const [elevenSaved, claudeSaved, kieSaved] = [eleven && (await encrypt(eleven)), claude && (await encrypt(claude)), kie && (await encrypt(kie))]
+    if (eleven && elevenSaved) (setSetting('elevenKey', elevenSaved), setElevenKey(eleven), setElevenVoices(voices!))
+    if (claude && claudeSaved) (setSetting('claudeKey', claudeSaved), setClaudeKey(claude))
+    else if (s.claudeKey === null) (setClaudeKey(''), setSetting('claudeKey', ''))
+    if (kie && kieSaved) (setSetting('apiKey', kieSaved), (keySource = 'saved'))
     if (s.about !== undefined) setSetting('about', s.about)
     if (s.model !== undefined) setSetting('model', s.model)
     if (s.agentBudget !== undefined && s.agentBudget > 0) setSetting('agentBudget', String(s.agentBudget))
     return settings()
   })
-  ipcMain.handle('credits', () => credits())
+  // No kie.ai key (the Reels workflow doesn't need one): no balance to show, and nothing to report as an error.
+  ipcMain.handle('credits', () => (hasKieKey() ? credits() : null))
   ipcMain.handle('clipboard:write', (_e, text: string) => clipboard.writeText(String(text)))
   ipcMain.handle('eleven:voices', () => ELEVEN_VOICES)
   ipcMain.handle('eleven:refresh', async () => (setElevenVoices(await allVoices()), ELEVEN_VOICES))
@@ -184,9 +199,105 @@ app.whenReady().then(async () => {
     const { canceled, filePath } = await dialog.showSaveDialog(win, { defaultPath: join(app.getPath('downloads'), `${name}.md`) })
     if (!canceled && filePath) await writeFile(filePath, markdown)
   })
+  ipcMain.handle('reels:create', (_e, projectId: string, title: string) => createReel(projectId, title))
   ipcMain.handle('projects:list', listProjects)
   ipcMain.handle('projects:save', (_e, p: Partial<Project>) => saveProject(p))
-  ipcMain.handle('projects:delete', (_e, id: string) => deleteProject(id))
+  ipcMain.handle('projects:delete', async (_e, id: string) => (await deleteSkillsOf(id), deleteProject(id)))
+  ipcMain.handle('skills:list', (_e, projectId: string) => listSkills(projectId))
+  ipcMain.handle('skills:create', (_e, projectId: string, name: string) => createSkill(projectId, name))
+  ipcMain.handle('skills:rename', (_e, id: string, name: string) => renameSkill(id, name))
+  ipcMain.handle('skills:delete', (_e, id: string) => deleteSkill(id))
+  ipcMain.handle('skills:addBoard', (_e, id: string, files: Attachment[]) => addBoard(id, files))
+  ipcMain.handle('skills:removeBoard', (_e, id: string, file: string) => removeBoard(id, file))
+  ipcMain.handle('skills:addVideos', (_e, id: string, files: Attachment[]) => addVideos(id, files))
+  ipcMain.handle('skills:removeVideo', (_e, id: string, file: string) => removeVideo(id, file))
+  ipcMain.handle('skills:saveCategory', (_e, id: string, c: { id?: string; name: string; notes: string; shots: string[] }) => saveCategory(id, c))
+  ipcMain.handle('skills:deleteCategory', (_e, id: string, categoryId: string) => deleteCategory(id, categoryId))
+  ipcMain.handle('skills:inputs', (_e, id: string, model?: string) => skillInputs(id, model))
+  ipcMain.handle('skills:draft', (_e, id: string, o: { model?: string; feedback?: string }) =>
+    draftSkill(id, o, { progress: (text) => win?.webContents.send('skill:progress', { id, text }) }))
+  ipcMain.handle('skills:transcribe', (_e, id: string) => transcribeVideos(id, { progress: (text) => win?.webContents.send('skill:progress', { id, text }) }))
+  ipcMain.handle('skills:instructions', (_e, id: string, text: string) => setInstructions(id, text))
+  ipcMain.handle('skills:language', (_e, id: string, language: string) => setLanguage(id, language))
+  ipcMain.handle('whisper:status', () => whisperStatus())
+  ipcMain.handle('whisper:setup', (_e, model: string) => setupWhisper(model, (line) => win?.webContents.send('whisper:progress', line)))
+  ipcMain.handle('montage:get', (_e, chatId: string) => getMontage(chatId))
+  ipcMain.handle('montage:brief', (_e, chatId: string, patch: { skillId?: string | null; narration?: string; visual?: string }) => saveBrief(chatId, patch))
+  ipcMain.handle('montage:confirm', (_e, chatId: string) => confirmBrief(chatId))
+  ipcMain.handle('montage:plan', (_e, chatId: string, o: { model?: string }) => createPlan(chatId, o, { progress: (text) => win?.webContents.send('montage:progress', { chatId, text }) }))
+  ipcMain.handle('montage:stop', (_e, chatId: string) => void stopPlan(chatId))
+  ipcMain.handle('montage:scene', (_e, chatId: string, sceneId: string, patch: Parameters<typeof editScene>[2]) => editScene(chatId, sceneId, patch))
+  ipcMain.handle('montage:merge', (_e, chatId: string, sceneId: string) => mergeScene(chatId, sceneId))
+  ipcMain.handle('montage:suggestion', (_e, chatId: string, index: number) => acceptSuggestion(chatId, index))
+  ipcMain.handle('montage:approve', (_e, chatId: string) => approvePlan(chatId))
+  ipcMain.handle('montage:reopen', (_e, chatId: string) => reopenPlan(chatId))
+  setProgressListener((videoId, done, total) => win?.webContents.send('refboard:progress', { videoId, done, total }))
+  // Reference Boards: every call names its board, and the main process only touches that board's videos, frames and categories.
+  ipcMain.handle('refboard:boards', () => listBoards())
+  ipcMain.handle('refboard:new', (_e, name: string) => createBoard(name))
+  ipcMain.handle('refboard:rename', (_e, id: string, name: string) => renameBoard(id, name))
+  ipcMain.handle('refboard:get', (_e, boardId: string) => refView(boardId))
+  ipcMain.handle('refboard:add', (_e, boardId: string, files: Attachment[]) => addRefVideos(boardId, files))
+  ipcMain.handle('refboard:thumbs', (_e, id: string) => void ensureThumbs(id))
+  ipcMain.handle('refboard:frame', (_e, boardId: string, videoId: string, t: number) => addFrame(boardId, videoId, t))
+  ipcMain.handle('refboard:unframe', (_e, boardId: string, id: string) => removeFrame(boardId, id))
+  ipcMain.handle('refboard:goal', (_e, boardId: string, text: string) => saveGoal(boardId, text))
+  ipcMain.handle('refboard:refine', (_e, text: string) => refineGoal(text))
+  ipcMain.handle('refboard:video-save', (_e, boardId: string, v: { idea: string; skill: string; prompt: string }) => saveVideoPrompt(boardId, v))
+  ipcMain.handle('refboard:video-generate', (_e, boardId: string, idea: string, skill: string) => generateVideoPrompt(boardId, idea, skill))
+  ipcMain.handle('refboard:draft', (_e, boardId: string, text: string, frameIds: string[]) => draftCategory(boardId, text, Array.isArray(frameIds) ? frameIds : []))
+  // Instagram import: yt-dlp runs locally; progress goes to the window, and cancel stops the download and removes its temporary files.
+  // The Reel goes to the board it was started from, even if another board is open when it finishes.
+  ipcMain.handle('refboard:ig-status', () => ytdlpStatus())
+  ipcMain.handle('refboard:ig-running', () => runningImport())
+  ipcMain.handle('refboard:ig-install', () => installYtdlp((text) => win?.webContents.send('refboard:ig-progress', { text })))
+  ipcMain.handle('refboard:ig-import', async (_e, boardId: string, url: string) => {
+    try {
+      return { ...(await importReel(boardId, url, (text, percent) => win?.webContents.send('refboard:ig-progress', { boardId, text, percent }))), boardId, canceled: false as const }
+    } catch (e) {
+      if (e instanceof ImportCanceled) return { canceled: true as const, boardId }
+      throw e
+    }
+  })
+  ipcMain.handle('refboard:ig-cancel', () => void cancelImport())
+  app.on('before-quit', () => cancelImport())
+  // Opens the board's latest PDF in the default app. Only the path this board's export recorded can be opened.
+  // (LOCCO_TEST_OPEN_LOG: automated checks record it instead of launching an app; not set in normal use.)
+  ipcMain.handle('refboard:open-pdf', async (_e, boardId: string) => {
+    const path = refView(boardId).lastExport?.path
+    if (!path || !existsSync(path)) throw new Error('The PDF was moved or deleted. Go back to the board and export it again.')
+    if (process.env.LOCCO_TEST_OPEN_LOG) appendFileSync(process.env.LOCCO_TEST_OPEN_LOG, `pdf:${path}\n`)
+    else { const err = await shell.openPath(path); if (err) throw new Error(`The PDF couldn’t be opened (${err}).`) }
+  })
+  ipcMain.handle('refboard:savecat', (_e, boardId: string, c: Parameters<typeof saveRefCategory>[1]) => saveRefCategory(boardId, c))
+  ipcMain.handle('refboard:delcat', (_e, boardId: string, id: string) => deleteRefCategory(boardId, id))
+  // The PDF is made from the board it was started for. LOCCO_TEST_EXPORT_DIR / LOCCO_TEST_EXPORT_PATH let automated checks skip the
+  // Save dialog (a folder: one file per board name; or one fixed path). In the folder, a file named _mode holding "cancel" or "fail"
+  // makes the next export behave like a cancelled dialog or a failed export. None of this is set in normal use.
+  ipcMain.handle('refboard:export', async (_e, boardId: string) => {
+    const name = refView(boardId).name
+    const dir = process.env.LOCCO_TEST_EXPORT_DIR
+    const mode = dir && existsSync(join(dir, '_mode')) ? readFileSync(join(dir, '_mode'), 'utf8').trim() : ''
+    if (mode === 'cancel') return null
+    if (mode === 'fail') throw new Error('The PDF couldn’t be written (simulated failure).')
+    const path = dir ? join(dir, `${name}.pdf`) : process.env.LOCCO_TEST_EXPORT_PATH
+      ?? (await dialog.showSaveDialog(win!, { defaultPath: join(app.getPath('downloads'), `${name}.pdf`), filters: [{ name: 'PDF', extensions: ['pdf'] }] })).filePath
+    return path ? exportBoard(boardId, path) : null
+  })
+  ipcMain.handle('refboard:remove', (_e, boardId: string, id: string) => removeRefVideo(boardId, id))
+  ipcMain.handle('preview:get', (_e, chatId: string) => previewView(chatId))
+  ipcMain.handle('preview:render', (_e, chatId: string) => renderPreview(chatId, { progress: (text) => win?.webContents.send('preview:progress', { chatId, text }) }))
+  ipcMain.handle('preview:stop', (_e, chatId: string) => void stopPreview(chatId))
+  ipcMain.handle('elements:list', (_e, projectId: string) => listElements(projectId))
+  ipcMain.handle('elements:save', (_e, projectId: string, el: { id?: string; name: string; description: string; kind: string; three?: string }) => saveElement(projectId, el))
+  ipcMain.handle('elements:delete', (_e, projectId: string, id: string) => deleteElement(projectId, id))
+  ipcMain.handle('skills:stop', (_e, id: string) => void stopDraft(id))
+  ipcMain.handle('skills:manual', (_e, id: string) => startManual(id))
+  ipcMain.handle('skills:editDraft', (_e, id: string, t: { rules: string; example: string; summary: string }) => editDraft(id, t))
+  ipcMain.handle('skills:discard', (_e, id: string) => discardDraft(id))
+  ipcMain.handle('skills:approve', (_e, id: string) => approveDraft(id))
+  ipcMain.handle('skills:where', (_e, id: string) => whereIs(id))
+  ipcMain.handle('skills:reveal', (_e, id: string) => (existsSync(skillFile(id)) ? shell.showItemInFolder(skillFile(id)) : shell.openPath(dirs.root)))
   ipcMain.handle('series:list', listSeries)
   ipcMain.handle('series:save', (_e, s: Series) => saveSeries(s))
   ipcMain.handle('series:delete', (_e, id: string) => deleteSeries(id))
@@ -230,7 +341,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('chat:runCall', (_e, messageId: string, callId: string) => runCall(messageId, callId))
   ipcMain.handle('chat:cancelCall', (_e, messageId: string, callId: string) => cancelCall(messageId, callId))
 
-  ipcMain.handle('files:save', (_e, name: string, mime: string, bytes: Uint8Array) => saveUpload(name, mime, bytes))
+  ipcMain.handle('files:save', (_e, name: string, mime: string, bytes: Uint8Array, scope?: string) => saveUpload(name, mime, bytes, scope))
   ipcMain.handle('files:reveal', (_e, ref: Ref) => shell.showItemInFolder(pathOf(ref)))
   // Which of these files are gone (moved to the Trash, say), as kind/file.
   ipcMain.handle('files:missing', (_e, refs: Ref[]) => refs.filter((r) => !existsSync(pathOf(r))).map((r) => `${r.kind}/${r.file}`))

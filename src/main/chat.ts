@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { chatModel, type ChatModel } from '../shared/models'
 import { estimate, USD_PER_CREDIT } from '../shared/prices'
-import type { Attachment, Chat, ChatEvent, ChatHit, MediaKind, Message, Project, SendRequest, ToolCall } from '../shared/types'
+import type { Attachment, Chat, ChatEvent, ChatHit, MediaKind, Message, Project, Ref, SendRequest, ToolCall } from '../shared/types'
 import { claudeBlocks, claudeStream } from './claude'
 import { claudeTool, openaiTool, planCall, responsesTool, systemAddon, TOOL } from './assistant'
-import { db, getSetting, spend } from './db'
+import { db, dropPreview, getSetting, spend } from './db'
 import { stream } from './kie'
 import { kieUrlFor } from './media'
 import { generate, getTask } from './tasks'
@@ -24,11 +24,11 @@ const toMessage = (r: any): Message => ({
 })
 const toChat = (r: any): Chat => ({
   id: r.id, title: r.title, model: r.model, updatedAt: r.updated_at, pinned: !!r.pinned, projectId: r.project_id ?? undefined,
-  summaryUpto: r.summary_upto ?? undefined,
+  summaryUpto: r.summary_upto ?? undefined, kind: r.kind === 'reel' ? 'reel' : undefined,
 })
 
 export const listChats = () =>
-  db.prepare('SELECT id, title, model, updated_at, pinned, project_id, summary_upto FROM chats ORDER BY COALESCE(pinned, 0) DESC, updated_at DESC').all().map(toChat) // unpinned (0) and never pinned (NULL) sort alike
+  db.prepare('SELECT id, title, model, updated_at, pinned, project_id, summary_upto, kind FROM chats ORDER BY COALESCE(pinned, 0) DESC, updated_at DESC').all().map(toChat) // unpinned (0) and never pinned (NULL) sort alike
 export const getMessages = (chatId: string) =>
   db.prepare('SELECT * FROM messages WHERE chat_id = ? ORDER BY created_at, rowid').all(chatId).map(toMessage)
 // Finds chats by title or by anything said in them, newest first.
@@ -51,12 +51,57 @@ export function searchChats(query: string): ChatHit[] {
   })
 }
 export const renameChat = (id: string, title: string) => db.prepare('UPDATE chats SET title = ? WHERE id = ?').run(title.trim() || 'Untitled', id)
-export const deleteChat = (id: string) => (running.get(id)?.abort(), db.prepare('DELETE FROM chats WHERE id = ?').run(id))
+export const deleteChat = (id: string) => (
+  running.get(id)?.abort(), db.prepare('DELETE FROM upload_scopes WHERE scope = ?').run(id), db.prepare('DELETE FROM reel_montages WHERE chat_id = ?').run(id), dropPreview(id),
+  db.prepare('DELETE FROM chats WHERE id = ?').run(id))
 export const stopChat = (id: string) => running.get(id)?.abort()
 export const pinChat = (id: string, on: boolean) => db.prepare('UPDATE chats SET pinned = ? WHERE id = ?').run(on ? 1 : 0, id)
-export const moveChat = (id: string, projectId: string | null) => db.prepare('UPDATE chats SET project_id = ? WHERE id = ?').run(projectId, id)
+export function moveChat(id: string, projectId: string | null) {
+  // A Reel belongs to its project: moving it would hand it another project's instructions and files.
+  if (isReel(id)) throw new Error('A Reel stays in its project.')
+  db.prepare('UPDATE chats SET project_id = ? WHERE id = ?').run(projectId, id)
+}
 
 // --- Projects: chats that share instructions and files ---
+// A Reel is a chat with kind 'reel' inside a project: same thread, attachments and composer as any chat. What it may show a
+// model is decided here, in the main process, from the database: its own messages, plus the instructions and files of the
+// project stored on its chat row. Nothing the window sends can widen that (see scopeOf and assertOwnFiles).
+
+const isReel = (chatId: string) => (db.prepare('SELECT kind FROM chats WHERE id = ?').get(chatId) as { kind: string | null } | undefined)?.kind === 'reel'
+
+export function createReel(projectId: string, title: string): Chat {
+  if (!getProject(projectId)) throw new Error('That project no longer exists.')
+  const name = title.replace(/\s+/g, ' ').trim()
+  if (!name) throw new Error('Give the Reel a title.')
+  const id = randomUUID()
+  db.prepare("INSERT INTO chats (id, title, model, updated_at, project_id, kind) VALUES (?, ?, ?, ?, ?, 'reel')").run(
+    id, name, chatModel(getSetting('model')).id, Date.now(), projectId)
+  return listChats().find((c) => c.id === id)!
+}
+
+// Everything a reply may draw on: this chat's messages and the project of this chat (read by chat id, never from the window).
+export function scopeOf(chatId: string) {
+  const row = db.prepare('SELECT project_id FROM chats WHERE id = ?').get(chatId) as { project_id: string | null } | undefined
+  return { history: getMessages(chatId), project: getProject(row?.project_id) }
+}
+
+// A Reel only sends files that belong to it: ones already in its own thread, its project's shared files, or ones added in
+// this Reel's composer. A reference to another Reel's (or chat's) private file is refused, whatever the window sends.
+function assertOwnFiles(chatId: string, files: Attachment[]) {
+  if (!files.length || !isReel(chatId)) return
+  const { history, project } = scopeOf(chatId)
+  const own = new Set<string>()
+  const add = (a: Ref) => own.add(`${a.kind}/${a.file}`)
+  for (const m of history) {
+    m.attachments.forEach(add)
+    for (const c of m.calls ?? []) resultFiles(c).forEach((file) => add({ kind: 'media', file }))
+  }
+  project?.files.forEach(add)
+  const scoped = db.prepare('SELECT 1 FROM upload_scopes WHERE file = ? AND scope = ?')
+  for (const a of files)
+    if (!own.has(`${a.kind}/${a.file}`) && !(a.kind === 'uploads' && scoped.get(a.file, chatId)))
+      throw new Error(`"${a.name}" belongs to another chat. Attach it to this Reel or add it to the project's files.`)
+}
 
 const toProject = (r: any): Project => ({ id: r.id, name: r.name, instructions: r.instructions ?? '', files: JSON.parse(r.files || '[]'), createdAt: r.created_at })
 export const listProjects = () => db.prepare('SELECT * FROM projects ORDER BY created_at DESC').all().map(toProject)
@@ -74,7 +119,12 @@ export function saveProject(p: Partial<Project>) {
 }
 // Deleting a project keeps its chats and results; they just leave the project.
 export function deleteProject(id: string) {
-  db.prepare('UPDATE chats SET project_id = NULL WHERE project_id = ?').run(id)
+  // A Reel leaves with its project as a plain chat, so it can't keep the project's old reach.
+  // The montage plans of its Reels and its visual elements go with it.
+  for (const r of db.prepare('SELECT chat_id FROM reel_montages WHERE project_id = ?').all() as { chat_id: string }[]) dropPreview(r.chat_id)
+  db.prepare('DELETE FROM reel_montages WHERE project_id = ?').run(id)
+  db.prepare('DELETE FROM visual_elements WHERE project_id = ?').run(id)
+  db.prepare('UPDATE chats SET project_id = NULL, kind = NULL WHERE project_id = ?').run(id)
   db.prepare('UPDATE tasks SET project_id = NULL WHERE project_id = ?').run(id)
   db.prepare('DELETE FROM projects WHERE id = ?').run(id)
 }
@@ -88,11 +138,12 @@ function insert(m: Message) {
 
 export function send(req: SendRequest, emit: Emit) {
   if (running.has(req.chatId)) throw new Error('This chat is still answering.')
+  assertOwnFiles(req.chatId, req.attachments)
   const title = req.text.replace(/\s+/g, ' ').trim().slice(0, 60) || req.attachments[0]?.name || 'New chat'
   db.prepare('INSERT OR IGNORE INTO chats (id, title, model, updated_at, project_id) VALUES (?, ?, ?, ?, ?)').run(
     req.chatId, title, req.model, Date.now(), req.projectId ?? null)
   if (req.editOf) {
-    const from = db.prepare('SELECT created_at FROM messages WHERE id = ?').get(req.editOf) as { created_at: number } | undefined
+    const from = db.prepare('SELECT created_at FROM messages WHERE id = ? AND chat_id = ?').get(req.editOf, req.chatId) as { created_at: number } | undefined
     if (from) {
       db.prepare('DELETE FROM messages WHERE chat_id = ? AND created_at >= ?').run(req.chatId, from.created_at)
       // Editing a message the summary already covers makes the summary wrong: drop it, it's rebuilt when needed.
@@ -209,7 +260,7 @@ function systemPrompt(ctx: Ctx) {
   ].filter(Boolean).join('\n\n')
 }
 
-async function request(model: ChatModel, history: Message[], thinking: boolean, ctx: Ctx) {
+export async function request(model: ChatModel, history: Message[], thinking: boolean, ctx: Ctx) {
   // Failed replies are skipped, which can leave two user turns in a row. Merge them into one turn.
   const turns: { role: Message['role']; text: string; attachments: Attachment[] }[] = []
   for (const m of history.filter((m) => !m.error && (m.text.trim() || m.attachments.length || m.calls?.length))) {
@@ -430,8 +481,7 @@ async function run(chatId: string, modelId: string, thinking: boolean, agent: bo
   const ctrl = new AbortController()
   running.set(chatId, ctrl)
   emit({ type: 'start', chatId, message: msg })
-  const history = getMessages(chatId)
-  const project = getProject((db.prepare('SELECT project_id FROM chats WHERE id = ?').get(chatId) as { project_id: string | null } | undefined)?.project_id)
+  const { history, project } = scopeOf(chatId)
   const budget = agentBudget() / USD_PER_CREDIT
   const steps: { text: string; calls: string[] }[] = []
   const extra: Message[] = [] // earlier agent steps and their results, shown to the model on the next step

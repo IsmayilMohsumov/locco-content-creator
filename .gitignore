@@ -3,3 +3,16 @@ out/
 dist/
 .env
 .DS_Store
+
+# Never commit credentials or local data
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.keychain
+*.db
+*.db-wal
+*.db-shm
+Library/
+.claude/

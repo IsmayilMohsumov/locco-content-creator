@@ -9,6 +9,15 @@ export const CHAT_MODELS = [
   { id: 'gemini-3-8-flash-openai', label: 'Gemini 3.8 Flash', api: 'openai' },
 ] as const
 export type ChatModel = (typeof CHAT_MODELS)[number]
+// Local speech-to-text models for Skills (faster-whisper). The first is the default.
+export const WHISPER_MODELS = [
+  { id: 'large-v3-turbo', label: 'Large v3 Turbo (about 1.6 GB, best for Azerbaijani)' },
+  { id: 'small', label: 'Small (about 0.5 GB, fast, weaker on Azerbaijani)' },
+]
+export const SPEECH_LANGUAGES = [
+  { id: '', label: 'Detect automatically' }, { id: 'az', label: 'Azerbaijani' }, { id: 'en', label: 'English' }, { id: 'tr', label: 'Turkish' },
+  { id: 'ru', label: 'Russian' }, { id: 'pl', label: 'Polish' }, { id: 'uk', label: 'Ukrainian' },
+]
 export const chatModel = (id?: string): ChatModel => CHAT_MODELS.find((m) => m.id === id) ?? CHAT_MODELS[0]
 // Who reviews a script: Claude Opus 5.5 for ads; for a series, the other model from the writer, so no one grades their own
 // work. Without a Claude key (or when it fails) GPT 6 Sol steps in.

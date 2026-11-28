@@ -1,4 +1,4 @@
-import { Check, Film, Folder, Megaphone, Scissors, FolderInput, FolderPlus, Image, PanelLeftClose, Pencil, Pin, PinOff, Search, Settings, SquarePen, Trash2, TriangleAlert, X } from 'lucide-react'
+import { Check, Film, LayoutGrid, Folder, Megaphone, Scissors, FolderInput, FolderPlus, Image, PanelLeftClose, Pencil, Pin, PinOff, Search, Settings, SquarePen, Trash2, TriangleAlert, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { Chat, ChatHit, Project } from '../../shared/types'
 import { api, fmtCredits } from './lib'
@@ -26,6 +26,8 @@ export function Sidebar(props: {
   onAds: () => void
   editActive: boolean
   onEdit: () => void
+  refActive: boolean
+  onRef: () => void
   credits: number | null
   lowBalance: number
   onSelect: (id: string) => void
@@ -84,6 +86,9 @@ export function Sidebar(props: {
         </button>
         <button type="button" className={navItem(props.editActive)} onClick={props.onEdit}>
           <Scissors size={16} /> Edit
+        </button>
+        <button type="button" className={navItem(props.refActive)} onClick={props.onRef}>
+          <LayoutGrid size={16} /> Reference Board
         </button>
         <label className="mt-1 flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-muted focus-within:bg-raised">
           <Search size={16} />
@@ -188,7 +193,7 @@ function ChatRow({ chat, projects, active, onSelect, onChanged }: { chat: Chat; 
   return (
     <div className={`group flex h-9 items-center rounded-lg pr-1 ${active ? 'bg-raised' : 'hover:bg-raised'}`}>
       <button type="button" onClick={onSelect} className="h-full min-w-0 flex-1 truncate pl-2.5 text-left">
-        {mode === 'delete' ? <span className="text-danger">Delete this chat?</span> : chat.title}
+        {mode === 'delete' ? <span className="text-danger">Delete this chat?</span> : (<>{chat.kind === 'reel' && <Film size={13} className="mr-1.5 inline text-muted" />}{chat.title}</>)}
       </button>
       {mode === 'delete' ? (
         <>
@@ -204,7 +209,7 @@ function ChatRow({ chat, projects, active, onSelect, onChanged }: { chat: Chat; 
           <IconButton title={chat.pinned ? 'Unpin' : 'Pin to top'} className="size-7" onClick={() => api.pinChat(chat.id, !chat.pinned).then(onChanged)}>
             {chat.pinned ? <PinOff size={14} /> : <Pin size={14} />}
           </IconButton>
-          {projects.length > 0 && (
+          {projects.length > 0 && chat.kind !== 'reel' && (
             <label title="Move to project" className="relative inline-flex size-7 cursor-pointer items-center justify-center rounded-lg text-muted hover:bg-raised hover:text-fg">
               <FolderInput size={14} />
               <select

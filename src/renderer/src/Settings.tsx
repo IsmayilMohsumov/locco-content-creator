@@ -1,4 +1,4 @@
-import { FolderOpen, X } from 'lucide-react'
+import { Check, FolderOpen, X } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { CHAT_MODELS, chatModel, withBest } from '../../shared/models'
 import { USD_PER_CREDIT } from '../../shared/prices'
@@ -6,183 +6,167 @@ import type { Settings, UsageRow } from '../../shared/types'
 import { api, errMsg, fmtCredits } from './lib'
 import { VoiceTools } from './Voices'
 
+const input = 'h-10 rounded-xl border border-line bg-bg px-3 font-mono text-[13px] focus:border-fg'
+
 export function SettingsDialog({ settings, onClose, onSaved }: { settings: Settings; onClose: () => void; onSaved: (s: Settings) => void }) {
-  const welcome = !settings.hasKey
-  const [key, setKey] = useState('')
   const [elevenKey, setElevenKey] = useState('')
   const [claudeKey, setClaudeKey] = useState('')
   const [about, setAbout] = useState(settings.about)
   const [model, setModel] = useState(settings.model)
-  const [budget, setBudget] = useState(String(settings.agentBudget))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [saved, setSaved] = useState('')
 
+  // Only what you changed is sent, so a blank or untouched field never erases anything that is already saved.
   async function submit(e: React.FormEvent) {
     e.preventDefault()
-    if (welcome && !key.trim()) return setError('Paste your kie.ai API key to continue.')
-    setBusy(true)
     setError('')
+    setSaved('')
+    const patch = { ...(claudeKey.trim() && { claudeKey }), ...(elevenKey.trim() && { elevenKey }), ...(about !== settings.about && { about }), ...(model !== settings.model && { model }) }
+    if (!Object.keys(patch).length) return setSaved('Nothing to save: paste a key or change a setting first.')
+    setBusy(true)
     try {
-      onSaved(await api.saveSettings({ ...(key.trim() && { apiKey: key }), ...(elevenKey.trim() && { elevenKey }), ...(claudeKey.trim() && { claudeKey }), about, model, agentBudget: Number(budget) || settings.agentBudget }))
-      onClose()
+      const next = await api.saveSettings(patch)
+      onSaved(next)
+      const parts = [claudeKey.trim() && 'Claude key saved', elevenKey.trim() && 'ElevenLabs key saved', (about !== settings.about || model !== settings.model) && 'Preferences saved'].filter(Boolean)
+      setSaved(`${parts.join(' · ')}.${claudeKey.trim() ? ' Claude is configured.' : ''}`)
+      setClaudeKey('')
+      setElevenKey('')
+      setAbout(next.about)
+      setModel(next.model)
     } catch (err) {
-      const msg = errMsg(err)
-      setError(/ElevenLabs|Anthropic/.test(msg) ? msg : msg.includes('401') || /access|auth/i.test(msg) ? 'kie rejected that key. Check it and paste it again.' : msg)
+      setError(errMsg(err))
     } finally {
       setBusy(false)
     }
   }
 
-  const keyStatus =
-    settings.keySource === 'saved' ? 'A key is saved, encrypted on this Mac.'
-    : settings.keySource === 'env' ? 'Using the development key from .env. Paste a key to save it in the app.'
-    : 'No key yet.'
-
+  const link = (href: string, text: string) => (
+    <a href={href} target="_blank" rel="noreferrer" className="underline underline-offset-2">
+      {text}
+    </a>
+  )
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-6 backdrop-blur-sm" onMouseDown={() => !welcome && onClose()}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm" onMouseDown={onClose}>
+      {/* noValidate: nothing in here may silently block Save; the footer stays in view however small the window is. */}
       <form
+        noValidate
         onSubmit={submit}
         onMouseDown={(e) => e.stopPropagation()}
-        className="flex max-h-full w-full max-w-[520px] flex-col gap-6 overflow-y-auto rounded-2xl border border-line bg-surface p-6 shadow-2xl"
+        className="flex max-h-full w-full max-w-[520px] flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl"
       >
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <h2 className="text-lg font-semibold">{welcome ? 'Welcome to locco' : 'Settings'}</h2>
-            {welcome && <p className="mt-1 text-muted">locco runs every model through your kie.ai account. Paste your API key to start.</p>}
-          </div>
-          {!welcome && (
-            <button type="button" onClick={onClose} aria-label="Close" className="rounded-lg p-1.5 text-muted hover:bg-raised hover:text-fg">
-              <X size={18} />
-            </button>
-          )}
+        <div className="flex shrink-0 items-center justify-between gap-4 px-6 pt-5 pb-3">
+          <h2 className="text-lg font-semibold">Settings</h2>
+          <button type="button" onClick={onClose} aria-label="Close" className="rounded-lg p-1.5 text-muted hover:bg-raised hover:text-fg">
+            <X size={18} />
+          </button>
         </div>
 
-        <label className="flex flex-col gap-2">
-          <span className="font-medium">kie.ai API key</span>
-          <input
-            id="api-key"
-            type="password"
-            autoFocus={welcome}
-            value={key}
-            onChange={(e) => setKey(e.target.value)}
-            placeholder={settings.hasKey ? 'Paste a new key to replace it' : 'Paste your key'}
-            className="h-10 rounded-xl border border-line bg-bg px-3 font-mono text-[13px] focus:border-fg"
-          />
-          <span className="text-xs text-muted">
-            {keyStatus} Get a key at{' '}
-            <a href="https://kie.ai/api-key" target="_blank" rel="noreferrer" className="underline underline-offset-2">
-              kie.ai/api-key
-            </a>
-            .
-          </span>
-        </label>
-
-        <label className="flex flex-col gap-2">
-          <span className="font-medium">ElevenLabs API key</span>
-          <input
-            id="eleven-key"
-            type="password"
-            value={elevenKey}
-            onChange={(e) => setElevenKey(e.target.value)}
-            placeholder={settings.hasEleven ? 'Paste a new key to replace it' : 'Paste your ElevenLabs key'}
-            className="h-10 rounded-xl border border-line bg-bg px-3 font-mono text-[13px] focus:border-fg"
-          />
-          <span className="text-xs text-muted">
-            {settings.hasEleven ? 'Saved, encrypted on this Mac.' : 'Used for voices, sound effects, music and voice isolation, billed to your ElevenLabs plan.'}{' '}
-            Make one at{' '}
-            <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noreferrer" className="underline underline-offset-2">
-              elevenlabs.io › API keys
-            </a>
-            .
-          </span>
-          {settings.hasEleven && (
-            <span className="flex items-center gap-2 text-xs text-muted">
-              {settings.elevenVoices} voices loaded. Added one on elevenlabs.io? Refresh, or use any voice by its ID:
-              <VoiceTools onChange={() => {}} />
-            </span>
-          )}
-        </label>
-
-        <label className="flex flex-col gap-2">
-          <span className="font-medium">Claude API key</span>
-          <input
-            id="claude-key"
-            type="password"
-            value={claudeKey}
-            onChange={(e) => setClaudeKey(e.target.value)}
-            placeholder={settings.hasClaude ? 'Paste a new key to replace it' : 'Paste your Anthropic key'}
-            className="h-10 rounded-xl border border-line bg-bg px-3 font-mono text-[13px] focus:border-fg"
-          />
-          <span className="text-xs text-muted">
-            {settings.hasClaude ? 'Saved, encrypted on this Mac.' : 'Needed for the Claude models (chat and script writing), billed to your Anthropic account. Without it, scripts are written by GPT 6 Sol.'}{' '}
-            Make one at{' '}
-            <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noreferrer" className="underline underline-offset-2">
-              platform.claude.com › API keys
-            </a>
-            .
-            {settings.hasClaude && (
-              <button type="button" className="ml-1 underline underline-offset-2" onClick={async () => onSaved(await api.saveSettings({ claudeKey: null }))}>
-                Remove it
-              </button>
-            )}
-          </span>
-        </label>
-
-        <label className="flex flex-col gap-2">
-          <span className="font-medium">About you</span>
-          <textarea
-            id="about"
-            rows={4}
-            value={about}
-            onChange={(e) => setAbout(e.target.value)}
-            placeholder="What locco should always know: your name, work, how you like answers."
-            className="resize-none rounded-xl border border-line bg-bg px-3 py-2.5 leading-relaxed focus:border-fg"
-          />
-        </label>
-
-        <label className="flex flex-col gap-2">
-          <span className="font-medium">Default chat model</span>
-          <select id="default-model" value={model} onChange={(e) => setModel(e.target.value)} className="h-10 rounded-xl border border-line bg-bg px-3">
-            {CHAT_MODELS.map((m) => (
-              <option key={m.id} value={m.id}>
-                {withBest(m.label, m.id)}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="flex flex-col gap-2">
-          <span className="font-medium">Agent budget per run</span>
-          <div className="flex items-center gap-2">
-            <span className="text-muted">$</span>
+        <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-6 py-3">
+          <label className="flex flex-col gap-2">
+            <span className="font-medium">Claude API key</span>
             <input
-              id="agent-budget"
-              type="number"
-              min="0.1"
-              step="0.5"
-              value={budget}
-              onChange={(e) => setBudget(e.target.value)}
-              className="h-10 w-28 rounded-xl border border-line bg-bg px-3 tabular-nums focus:border-fg"
+              id="claude-key"
+              type="password"
+              autoComplete="off"
+              value={claudeKey}
+              onChange={(e) => setClaudeKey(e.target.value)}
+              placeholder={settings.hasClaude ? 'Paste a new key to replace it' : 'Paste your Anthropic key'}
+              className={input}
             />
-          </div>
-          <span className="text-xs text-muted">In agent mode a reply can take up to 8 steps. It stops before anything that would cost more than this.</span>
-        </label>
+            <span className="text-xs text-muted">
+              {settings.hasClaude && (
+                <span id="claude-status" className="mr-1 inline-flex items-center gap-1 font-medium text-fg">
+                  <Check size={12} /> Configured. Saved, encrypted on this Mac.
+                </span>
+              )}
+              Skill drafting uses the direct Anthropic API and requires this key; it also runs the Claude chat models. Billed to your Anthropic account. Make one at{' '}
+              {link('https://platform.claude.com/settings/keys', 'platform.claude.com › API keys')}.
+              {settings.hasClaude && (
+                <button type="button" className="ml-1 underline underline-offset-2" onClick={async () => onSaved(await api.saveSettings({ claudeKey: null }))}>
+                  Remove it
+                </button>
+              )}
+            </span>
+          </label>
 
-        {error && <p className="rounded-xl bg-raised px-3 py-2 text-danger">{error}</p>}
-
-        <div className="flex items-center justify-between gap-3">
-          <button type="button" onClick={() => api.openData()} className="inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-muted hover:bg-raised hover:text-fg">
-            <FolderOpen size={15} /> Open data folder
-          </button>
-          <div className="flex gap-2">
-            {!welcome && (
-              <button type="button" onClick={onClose} className="h-9 rounded-full px-4 hover:bg-raised">
-                Cancel
-              </button>
+          <label className="flex flex-col gap-2">
+            <span className="font-medium">
+              ElevenLabs API key <span className="font-normal text-muted">· optional</span>
+            </span>
+            <input
+              id="eleven-key"
+              type="password"
+              autoComplete="off"
+              value={elevenKey}
+              onChange={(e) => setElevenKey(e.target.value)}
+              placeholder={settings.hasEleven ? 'Paste a new key to replace it' : 'Paste your ElevenLabs key'}
+              className={input}
+            />
+            <span className="text-xs text-muted">
+              {settings.hasEleven && (
+                <span id="eleven-status" className="mr-1 inline-flex items-center gap-1 font-medium text-fg">
+                  <Check size={12} /> Configured. Saved, encrypted on this Mac.
+                </span>
+              )}
+              For voice generation (also sound effects, music and voice isolation), billed to your ElevenLabs plan. You can add it later. Make one at{' '}
+              {link('https://elevenlabs.io/app/settings/api-keys', 'elevenlabs.io › API keys')}.
+            </span>
+            {settings.hasEleven && (
+              <span className="flex items-center gap-2 text-xs text-muted">
+                {settings.elevenVoices} voices loaded. Added one on elevenlabs.io? Refresh, or use any voice by its ID:
+                <VoiceTools onChange={() => {}} />
+              </span>
             )}
-            <button type="submit" disabled={busy} className="h-9 rounded-full bg-inverse px-5 font-medium text-on-inverse disabled:opacity-50">
-              {busy ? 'Checking…' : welcome ? 'Start' : 'Save'}
+          </label>
+
+          <details className="group rounded-xl border border-line px-4 py-3" id="advanced">
+            <summary className="cursor-pointer font-medium select-none">Advanced</summary>
+            <div className="mt-4 flex flex-col gap-5">
+              <label className="flex flex-col gap-2">
+                <span className="font-medium">About you</span>
+                <textarea
+                  id="about"
+                  rows={4}
+                  value={about}
+                  onChange={(e) => setAbout(e.target.value)}
+                  placeholder="What locco should always know: your name, work, how you like answers."
+                  className="resize-none rounded-xl border border-line bg-bg px-3 py-2.5 leading-relaxed focus:border-fg"
+                />
+              </label>
+              <label className="flex flex-col gap-2">
+                <span className="font-medium">Default chat model</span>
+                <select id="default-model" value={model} onChange={(e) => setModel(e.target.value)} className="h-10 rounded-xl border border-line bg-bg px-3">
+                  {CHAT_MODELS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {withBest(m.label, m.id)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </details>
+        </div>
+
+        <div className="flex shrink-0 flex-col gap-2 border-t border-line px-6 py-4">
+          {error && <p className="rounded-xl bg-raised px-3 py-2 text-danger">{error}</p>}
+          {saved && !error && (
+            <p id="settings-saved" className="flex items-center gap-1.5 rounded-xl bg-raised px-3 py-2 font-medium">
+              <Check size={14} className="shrink-0" /> {saved}
+            </p>
+          )}
+          <div className="flex items-center justify-between gap-3">
+            <button type="button" onClick={() => api.openData()} className="inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-muted hover:bg-raised hover:text-fg">
+              <FolderOpen size={15} /> Open data folder
             </button>
+            <div className="flex gap-2">
+              <button type="button" onClick={onClose} className="h-9 rounded-full px-4 hover:bg-raised">
+                {saved && !error ? 'Close' : 'Cancel'}
+              </button>
+              <button id="settings-save" type="submit" disabled={busy} className="h-9 rounded-full bg-inverse px-5 font-medium text-on-inverse disabled:opacity-50">
+                {busy ? 'Checking…' : 'Save'}
+              </button>
+            </div>
           </div>
         </div>
       </form>

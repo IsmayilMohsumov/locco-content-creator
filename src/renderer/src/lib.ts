@@ -14,9 +14,10 @@ export const ACCEPT_IMAGES = 'image/png,image/jpeg,image/webp'
 export const ACCEPT_VIDEO = 'video/mp4,video/quicktime'
 export const ACCEPT_AUDIO = 'audio/mpeg,audio/wav,audio/x-wav,audio/mp4,audio/x-m4a,audio/aac'
 
-export async function toAttachments(files: FileList | File[], accept: string): Promise<Attachment[]> {
+// scope: the chat the files are added in; a Reel only sends files added in it (or shared by its project).
+export async function toAttachments(files: FileList | File[], accept: string, scope?: string): Promise<Attachment[]> {
   const ok = [...files].filter((f) => accept.split(',').includes(f.type))
-  return Promise.all(ok.map(async (f) => api.saveFile(f.name || 'pasted.png', f.type, new Uint8Array(await f.arrayBuffer()))))
+  return Promise.all(ok.map(async (f) => api.saveFile(f.name || 'pasted.png', f.type, new Uint8Array(await f.arrayBuffer()), scope)))
 }
 
 // How long an attached video runs, read once from the file; 0 until known, then done() is called to redraw.

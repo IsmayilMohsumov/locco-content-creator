@@ -2,7 +2,8 @@ export type Ref = { kind: 'uploads' | 'media'; file: string }
 export type Attachment = Ref & { name: string; mime: string }
 
 // summaryUpto: messages up to this time are condensed into a summary for the model (long chats).
-export type Chat = { id: string; title: string; model: string; updatedAt: number; pinned?: boolean; projectId?: string; summaryUpto?: number }
+// kind 'reel': the chat of one Reel inside a project. It sees only its own thread and attachments plus its project's shared instructions and files.
+export type Chat = { id: string; title: string; model: string; updatedAt: number; pinned?: boolean; projectId?: string; summaryUpto?: number; kind?: 'reel' }
 // A project groups chats and gives them shared instructions and files.
 export type Project = { id: string; name: string; instructions: string; files: Attachment[]; createdAt: number }
 // A search hit: the chat plus the bit of a message that matched (none when only the title matched).
@@ -339,3 +340,170 @@ export type ProjectRender = {
   // duck: the times (in the item's own seconds) when it's lowered under speech, and how low it goes.
   audio: (SoundOut & { ref: Ref; start: number; in: number; out: number; speed: number; duck?: [number, number][]; duckTo: number })[]
 }
+
+// --- Skills: reusable editing rules learned from a project's reference screenshots and videos ---
+// A skill belongs to one project. Its board (screenshots), categories (named groups of screenshots with notes), reference
+// videos, draft and saved rules are kept apart from every other skill's.
+// shots: file names of screenshots on the skill's board; a screenshot can be in several categories without being copied.
+export type SkillCategory = { id: string; name: string; notes: string; shots: string[] }
+// Speech from a reference video with word times (seconds, estimates), made once and kept. upTo: how many seconds were transcribed.
+// source and model say what made it (only local faster-whisper results are used; anything else saved earlier is ignored);
+// requested is the language the editor asked for ('' = detected automatically), language what was spoken.
+export type Transcript = {
+  words: { text: string; start: number; end: number }[]; upTo: number; at: number
+  source: 'faster-whisper'; model: string; requested: string; language?: string; languageProbability?: number
+}
+export type SkillVideo = { file: Attachment; seconds?: number; hasAudio?: boolean; transcript?: Transcript }
+// What a draft was actually built from. Every gap is listed; nothing here is assumed.
+export type SkillCoverage = {
+  model: string
+  imageBudget: number
+  board: { total: number; sent: number; skipped: string[] }
+  categories: number
+  videos: {
+    name: string; seconds: number; status: 'sampled' | 'skipped'; frames: number; stepSeconds?: number; coveredSeconds?: number
+    transcript: 'words' | 'no-speech' | 'no-audio' | 'pending' | 'unavailable' | 'failed' | 'skipped'; transcriptNote?: string; note?: string
+  }[]
+  audio: string
+  gaps: string[]
+}
+export type SkillText = { rules: string; example: string; summary: string }
+// A draft waits for approval; the saved skill is untouched until then. changes: what a revision changed.
+export type SkillDraft = SkillText & { at: number; model: string; kind: 'new' | 'revision' | 'manual'; feedback?: string; instructions?: string; changes?: string; coverage?: SkillCoverage }
+// refs: the screenshots and videos the skill had when it was approved, to tell what was added since.
+export type SkillSaved = SkillText & { at: number; refs: string[] }
+export type SkillRevision = { at: number; note: string; rules: string }
+export type Skill = {
+  id: string
+  projectId: string
+  name: string
+  // The language spoken in the reference videos ('az', 'en', …); empty or missing: detected automatically.
+  language?: string
+  // The editor's own words on what to learn from the references. Saved with the skill and sent with every draft or revision;
+  // saving it never changes the approved rules.
+  instructions?: string
+  board: Attachment[]
+  categories: SkillCategory[]
+  videos: SkillVideo[]
+  draft?: SkillDraft
+  saved?: SkillSaved
+  history: SkillRevision[]
+  createdAt: number
+  updatedAt: number
+}
+// What "Check inputs" shows: the labelled images and text a draft would send, and the coverage.
+export type SkillInputs = { images: string[]; text: string; coverage: SkillCoverage }
+export type SkillWhere = { database: string; skillFile: string; skillFileExists: boolean; uploads: string }
+
+// Local transcription (faster-whisper) on this Mac: whether it's ready, and if not, why.
+export type WhisperStatus = { model: string; installed: string[]; ready: boolean; python?: string; dir: string; reason?: string }
+
+// --- Reel montage plan (Milestone 3) ---
+// A reusable visual idea of a project (a recurring graphic, text style or 3D scene), described in words and reusable in any of its Reels.
+export type VisualElement = { id: string; projectId: string; name: string; description: string; kind: 'graphic' | 'text' | 'three' | 'footage'; three?: string; createdAt: number }
+export type AssetKind = 'image' | 'footage' | 'text' | 'three' | 'sound' | 'other'
+export type MontageAsset = { id: string; kind: AssetKind; description: string }
+// One scene of the plan. narration is cut from the confirmed narration by word numbers (from…to, 1-based), so it is always word for
+// word. trigger is the exact words of the narration whose being spoken makes the change on screen. start/end/triggerAt are
+// provisional estimates in seconds (from word counts), until a voiceover sets real timing.
+export type MontageScene = {
+  id: string
+  from: number
+  to: number
+  narration: string
+  screen: string
+  trigger: string
+  triggerWord: number
+  basedOn: string
+  assets: MontageAsset[]
+  elements: string[]
+  three: string
+  start: number
+  end: number
+  triggerAt: number
+}
+export type MontagePlan = {
+  skillId: string
+  skillName: string
+  // The confirmed brief and the skill rules this plan was made from, to tell when it is out of date.
+  narration: string
+  visual: string
+  rulesAt: number
+  rate: number
+  rateSource: 'skill references' | 'default'
+  model: string
+  generatedAt: number
+  scenes: MontageScene[]
+  suggested: { name: string; description: string; scenes: string[] }[]
+  notes: string
+  status: 'draft' | 'approved'
+  approvedAt?: number
+}
+export type Montage = {
+  chatId: string
+  projectId: string
+  skillId?: string
+  narration: string
+  visual: string
+  confirmedAt?: number
+  plan?: MontagePlan
+  updatedAt: number
+}
+// What the window gets: the montage plus what has gone stale since the plan was made.
+export type MontageView = Montage & { stale: boolean; rulesChanged: boolean; skillMissing: boolean; words: number }
+
+// --- Silent preview (Reels) ---
+
+// What the preview draws, as data. Claude writes this once per approved plan from the scene descriptions; the app's own Three.js
+// renderer plays it. Every event is tied to a word number of the confirmed narration, so its time follows the word timing.
+export type RenderEvent =
+  | { type: 'stage'; word: number; name: 'calendar' | 'storefront'; transition: 'cut' | 'slide-up' | 'slide-right' }
+  | { type: 'calendar.reveal'; word: number; from: 'right' | 'left' | 'top' }
+  | { type: 'calendar.mark'; word: number; day: number } // 0 = Monday … 6 = Sunday
+  | { type: 'badge'; word: number; glyph: string; on: 'door' | 'sign' | 'calendar' }
+  | { type: 'camera.dolly'; word: number; toWord: number; distance: number } // storefront: move toward the door, ending `distance` away
+  | { type: 'sign.drop'; word: number; text: string; note: string }
+  | { type: 'zoom'; word: number; factor: number; seconds: number }
+export type RenderPalette = { bg: string; text: string; accent: string; muted: string; paper: string }
+export type RenderCaptions = { minWords: number; maxWords: number; y: number; margin: number; uppercase: boolean; keyWords: number[] }
+export type RenderScript = { palette: RenderPalette; captions: RenderCaptions; events: RenderEvent[]; notes: string }
+
+// One call to Anthropic made for a preview, with what it used.
+export type AiCall = { id: string; chatId: string; step: string; model: string; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; at: number }
+export type PreviewCue = { label: string; word: number; text: string; at: number; frame: number }
+export type PreviewVideo = {
+  file: string; key: string; width: number; height: number; fps: number; frames: number; seconds: number; silent: true
+  renderedAt: number; renderMs: number; cues: PreviewCue[]; scriptSource: 'generated' | 'saved'
+}
+export type PreviewView = {
+  ready: boolean // the plan is approved, so a preview can be made
+  why?: string // why not
+  scriptKey?: string
+  script?: RenderScript
+  scriptSavedAt?: number
+  needsClaude: boolean // no saved scene script for this plan yet: rendering asks Claude once
+  hasKey: boolean
+  video?: PreviewVideo
+  stale: boolean // the plan changed after the video was made
+  calls: AiCall[]
+  model: string
+  steps: { name: string; where: 'Anthropic' | 'this Mac'; note: string }[]
+}
+
+// --- Reference Board ---
+
+// An imported reference video. `thumbs` of `total` one-second thumbnails are made so far.
+export type RefVideo = { id: string; file: Attachment; seconds: number; addedAt: number; thumbs: number; total: number }
+// A frame picked from a video: where it is in milliseconds (not only whole seconds), the full-size image saved for it and a small
+// preview (frames saved before previews existed have none).
+export type RefFrame = { id: string; videoId: string; t: number; file: string; small?: string; addedAt: number }
+// A named group of picked frames with a note on what was liked. A frame can be in several categories (they hold ids, not images).
+export type RefCategory = { id: string; name: string; notes: string; frameIds: string[]; createdAt: number }
+// A saved board: its own goal, videos, frames, categories and latest PDF export.
+export type RefBoardInfo = { id: string; name: string; videos: number; frames: number; categories: number; updatedAt: number }
+// The latest PDF made from a board, kept with it so reopening the board shows its path and the matching prompt (built from `goal`).
+export type RefExport = { path: string; goal: string; pages: number; bytes: number; categories: number; frames: number; warning?: string; at: number }
+// The board's "Make your first video" work: the idea typed, the skill's name in Claude chat (optional) and the prompt made for it.
+export type RefVideoPrompt = { idea: string; skill: string; prompt: string; at: number }
+// goal: what kind of videos the board is for and what its references should teach (saved with the board, goes into the PDF).
+export type RefBoardView = { id: string; name: string; videos: RefVideo[]; frames: RefFrame[]; categories: RefCategory[]; goal: string; lastExport?: RefExport; videoPrompt?: RefVideoPrompt }

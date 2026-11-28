@@ -1,6 +1,24 @@
 import { ChevronDown, PanelLeft } from 'lucide-react'
 import type { ReactNode } from 'react'
 
+// Temporary: false opens the main window even without keys (Settings is one click away, and features that need a key say which).
+// Set true to open Settings at launch until a Claude key is saved.
+export const WELCOME_WITHOUT_KEYS = false
+export const OPEN_SETTINGS = 'locco:open-settings'
+// An error message; when it's about a missing key ("Add your … key in Settings."), it gets a button that opens Settings.
+export function ErrorText({ text }: { text: string }) {
+  return (
+    <>
+      {text}
+      {/key.*Settings/i.test(text) && (
+        <button type="button" onClick={() => dispatchEvent(new Event(OPEN_SETTINGS))} className="ml-2 rounded-full border border-line px-2.5 py-0.5 text-[12px] text-fg hover:bg-raised">
+          Open Settings
+        </button>
+      )}
+    </>
+  )
+}
+
 // The top bar of each screen doubles as the window's drag area. Leaves room for the traffic lights when the sidebar is hidden.
 export function Header({ collapsed, onExpand, children }: { collapsed: boolean; onExpand: () => void; children?: ReactNode }) {
   return (

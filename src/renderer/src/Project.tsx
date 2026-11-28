@@ -1,17 +1,19 @@
-import { FileText, MessageSquare, Paperclip, SquarePen, Trash2, X } from 'lucide-react'
+import { Clapperboard, FileText, Film, MessageSquare, Paperclip, Sparkles, SquarePen, Trash2, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import type { Chat, Project, Task } from '../../shared/types'
+import type { Chat, Project, Skill, Task } from '../../shared/types'
 import { isAudio, Media } from './Create'
 import { ACCEPT_CHAT, api, errMsg, mediaUrl, toAttachments } from './lib'
 import { Header, IconButton } from './ui'
 
 // A project: its name, instructions and files (sent with every chat in it), its chats, and what those chats made.
-export function ProjectView({ project, chats, header, onNewChat, onOpenChat, onChanged, onDeleted }: {
+export function ProjectView({ project, chats, header, onNewChat, onNewReel, onOpenChat, onOpenSkill, onChanged, onDeleted }: {
   project: Project
   chats: Chat[]
   header: { collapsed: boolean; onExpand: () => void }
   onNewChat: () => void
+  onNewReel: (title: string) => Promise<void>
   onOpenChat: (id: string) => void
+  onOpenSkill: (id: string) => void
   onChanged: () => void
   onDeleted: () => void
 }) {
@@ -19,6 +21,10 @@ export function ProjectView({ project, chats, header, onNewChat, onOpenChat, onC
   const [instructions, setInstructions] = useState(project.instructions)
   const [tasks, setTasks] = useState<Task[]>([])
   const [confirm, setConfirm] = useState(false)
+  const [reelTitle, setReelTitle] = useState<string | null>(null)
+  const [skills, setSkills] = useState<Skill[]>([])
+  const [skillName, setSkillName] = useState<string | null>(null)
+  useEffect(() => void api.skills(project.id).then(setSkills), [project.id])
   const [error, setError] = useState('')
   const picker = useRef<HTMLInputElement>(null)
 
@@ -40,6 +46,9 @@ export function ProjectView({ project, chats, header, onNewChat, onOpenChat, onC
     setError(added.length < list.length ? 'Only images and PDFs can be added.' : '')
     saveField({ files: [...project.files, ...added.filter((a) => !project.files.some((f) => f.file === a.file))] })
   }
+  const reels = chats.filter((c) => c.kind === 'reel')
+  const plain = chats.filter((c) => c.kind !== 'reel')
+  const createReel = () => onNewReel(reelTitle ?? '').catch((e) => setError(errMsg(e)))
   const results = tasks.flatMap((t) => t.files.filter((f) => !isAudio(f)).map((file) => ({ t, file })))
 
   return (
@@ -61,10 +70,30 @@ export function ProjectView({ project, chats, header, onNewChat, onOpenChat, onC
               aria-label="Project name"
               className="min-w-0 flex-1 bg-transparent text-[26px] font-semibold tracking-tight"
             />
+            <button type="button" onClick={() => setReelTitle('')} className="inline-flex h-9 shrink-0 items-center gap-2 rounded-full border border-line px-4 font-medium hover:bg-raised">
+              <Clapperboard size={15} /> New Reel
+            </button>
             <button type="button" onClick={onNewChat} className="inline-flex h-9 shrink-0 items-center gap-2 rounded-full bg-inverse px-4 font-medium text-on-inverse">
               <SquarePen size={15} /> New chat
             </button>
           </div>
+
+          {reelTitle !== null && (
+            <form onSubmit={(e) => (e.preventDefault(), reelTitle.trim() && createReel())} className="-mt-4 flex items-center gap-2">
+              <input
+                id="reel-title"
+                autoFocus
+                value={reelTitle}
+                onChange={(e) => setReelTitle(e.target.value)}
+                onKeyDown={(e) => e.key === 'Escape' && setReelTitle(null)}
+                placeholder="Reel title, e.g. Why are shops closed on Sunday?"
+                aria-label="Reel title"
+                className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-bg px-3 focus:border-fg"
+              />
+              <button type="submit" disabled={!reelTitle.trim()} className="h-10 rounded-full bg-inverse px-4 font-medium text-on-inverse disabled:opacity-40">Create Reel</button>
+              <button type="button" onClick={() => setReelTitle(null)} className="h-10 rounded-full px-3 hover:bg-raised">Cancel</button>
+            </form>
+          )}
 
           <section className="flex flex-col gap-2">
             <h2 className="font-medium">Instructions</h2>
@@ -116,15 +145,58 @@ export function ProjectView({ project, chats, header, onNewChat, onOpenChat, onC
           </section>
 
           <section className="flex flex-col gap-1">
+            <div className="mb-1 flex items-center justify-between">
+              <h2 className="font-medium">Skills</h2>
+              <button type="button" id="new-skill" onClick={() => setSkillName('')} className="inline-flex h-8 items-center gap-1.5 rounded-full border border-line px-3 text-[13px] hover:bg-raised">
+                <Sparkles size={14} /> New skill
+              </button>
+            </div>
+            {skillName !== null && (
+              <form
+                className="mb-1 flex items-center gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  if (skillName.trim()) api.createSkill(project.id, skillName).then((s) => onOpenSkill(s.id), (err) => setError(errMsg(err)))
+                }}
+              >
+                <input id="skill-title" autoFocus value={skillName} onChange={(e) => setSkillName(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setSkillName(null)}
+                  placeholder="Skill name, e.g. explainer-reel-create" aria-label="Skill name" className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-bg px-3 focus:border-fg" />
+                <button type="submit" disabled={!skillName.trim()} className="h-10 rounded-full bg-inverse px-4 font-medium text-on-inverse disabled:opacity-40">Create skill</button>
+                <button type="button" onClick={() => setSkillName(null)} className="h-10 rounded-full px-3 hover:bg-raised">Cancel</button>
+              </form>
+            )}
+            {skills.map((s) => (
+              <button key={s.id} type="button" onClick={() => onOpenSkill(s.id)} className="flex h-10 items-center gap-2.5 rounded-lg px-2.5 text-left hover:bg-raised">
+                <Sparkles size={15} className="shrink-0 text-muted" />
+                <span className="truncate">{s.name}</span>
+                <span className="ml-auto shrink-0 text-xs text-faint">{s.board.length} screenshots · {s.videos.length} videos · {s.saved ? 'saved' : 'draft'}</span>
+              </button>
+            ))}
+            {!skills.length && skillName === null && <p className="text-[13px] text-muted">Turn a board of reference screenshots and the original videos into reusable editing rules. Each skill keeps its own references.</p>}
+          </section>
+
+          <section className="flex flex-col gap-1">
+            <h2 className="mb-1 font-medium">Reels</h2>
+            {reels.map((c) => (
+              <button key={c.id} type="button" onClick={() => onOpenChat(c.id)} className="flex h-10 items-center gap-2.5 rounded-lg px-2.5 text-left hover:bg-raised">
+                <Film size={15} className="shrink-0 text-muted" />
+                <span className="truncate">{c.title}</span>
+                <span className="ml-auto shrink-0 text-xs text-faint">{new Date(c.updatedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}</span>
+              </button>
+            ))}
+            {!reels.length && <p className="text-[13px] text-muted">No Reels yet. Each Reel gets its own chat and attachments; only this project's instructions and files are shared with it.</p>}
+          </section>
+
+          <section className="flex flex-col gap-1">
             <h2 className="mb-1 font-medium">Chats</h2>
-            {chats.map((c) => (
+            {plain.map((c) => (
               <button key={c.id} type="button" onClick={() => onOpenChat(c.id)} className="flex h-10 items-center gap-2.5 rounded-lg px-2.5 text-left hover:bg-raised">
                 <MessageSquare size={15} className="shrink-0 text-muted" />
                 <span className="truncate">{c.title}</span>
                 <span className="ml-auto shrink-0 text-xs text-faint">{new Date(c.updatedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}</span>
               </button>
             ))}
-            {!chats.length && <p className="text-[13px] text-muted">No chats yet. Start one, or move a chat here from the sidebar.</p>}
+            {!plain.length && <p className="text-[13px] text-muted">No chats yet. Start one, or move a chat here from the sidebar.</p>}
           </section>
 
           {results.length > 0 && (
@@ -144,7 +216,7 @@ export function ProjectView({ project, chats, header, onNewChat, onOpenChat, onC
           <div className="flex items-center gap-2 border-t border-line pt-4 text-[13px]">
             {confirm ? (
               <>
-                <span>Delete this project? Its chats and results stay.</span>
+                <span>Delete this project? Its chats and results stay; its skills are deleted.</span>
                 <button type="button" onClick={() => api.deleteProject(project.id).then(onDeleted)} className="h-8 rounded-full bg-inverse px-3.5 font-medium text-on-inverse">
                   Delete
                 </button>

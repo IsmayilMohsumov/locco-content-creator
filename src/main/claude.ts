@@ -10,12 +10,16 @@ let client: Anthropic | null = null
 export const setClaudeKey = (k: string) => (client = k.trim() ? new Anthropic({ apiKey: k.trim() }) : null)
 export const hasClaudeKey = () => !!client
 
-// Throws a readable error if Anthropic refuses the key, before it's saved.
+// Throws a readable error if Anthropic refuses the key, before it's saved. Listing models needs only a valid key (asking for one
+// particular model breaks the check whenever that model is renamed or retired). Only a 401 or being unable to reach Anthropic
+// stops the save: any other answer (a 403, a rate limit, a 5xx) means Anthropic heard the key and didn't reject it.
 export async function checkClaudeKey(k: string) {
   try {
-    await new Anthropic({ apiKey: k.trim() }).models.retrieve('claude-haiku-5-5')
+    await new Anthropic({ apiKey: k.trim() }).models.list({ limit: 1 })
   } catch (e) {
     if (e instanceof Anthropic.AuthenticationError) throw new Error('Anthropic refused that Claude key. Check it and paste it again.')
+    if (e instanceof Anthropic.APIConnectionError) throw new Error('Couldn’t reach Anthropic to check the key. Check your connection and try again.')
+    if (e instanceof Anthropic.APIError) return
     throw new Error(`Anthropic: ${(e as Error).message}`)
   }
 }
@@ -56,4 +60,21 @@ export async function claudeBlocks(files: Attachment[]) {
     } else blocks.push({ type: kind, source: { type: 'base64', media_type: a.mime, data: bytes.toString('base64') } })
   }
   return blocks
+}
+
+// One Claude answer with what it used, for work that reports its cost (the Reel preview's scene script).
+export async function claudeCall(model: string, system: string, user: string | object[], signal: AbortSignal, maxTokens = 8000) {
+  let text = ''
+  const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+  for await (const e of claudeStream({ model, system, max_tokens: maxTokens, messages: [{ role: 'user', content: user }] }, signal)) {
+    if (e.type === 'content_block_delta' && e.delta?.type === 'text_delta') text += e.delta.text ?? ''
+    const u = e.type === 'message_start' ? e.message?.usage : e.type === 'message_delta' ? e.usage : undefined
+    if (!u) continue
+    // message_start reports the input side; message_delta reports the running output total.
+    if (u.input_tokens != null && e.type === 'message_start') usage.input = u.input_tokens
+    if (u.output_tokens != null) usage.output = u.output_tokens
+    if (u.cache_read_input_tokens != null) usage.cacheRead = u.cache_read_input_tokens
+    if (u.cache_creation_input_tokens != null) usage.cacheWrite = u.cache_creation_input_tokens
+  }
+  return { text: text.trim(), usage }
 }
