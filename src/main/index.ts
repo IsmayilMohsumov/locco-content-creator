@@ -14,7 +14,7 @@ import { cover, deleteProject as deleteEdit, extractSound, getVersion, listProje
 import { addVoice, allVoices, hasElevenKey, setElevenKey } from './eleven'
 import { checkClaudeKey, hasClaudeKey, setClaudeKey } from './claude'
 import { credits, hasKey as hasKieKey, setKey } from './kie'
-import { mimeOf, pathOf, saveUpload } from './media'
+import { mimeOf, pathOf, saveUpload, boardsPath } from './media'
 import {
   deleteCharacter, deletedSeries, deleteSeries, listCharacters, listSeries, mediaSeconds, render, restoreSeries, reviseScript, saveCharacter, saveSeries,
   directScript, improveScene, improveSummary, writeRecap, writeScript, planAds, reviewScript, voiceTrack, writeAds, writeSeries } from './series'
@@ -22,8 +22,10 @@ import { addBoard, addVideos, approveDraft, createSkill, deleteCategory, deleteS
 import { acceptSuggestion, approvePlan, confirmBrief, createPlan, deleteElement, editScene, getMontage, listElements, mergeScene, reopenPlan, saveBrief, saveElement, stopPlan } from './montage'
 import { exportBoard } from './refexport'
 import { cancelImport, ImportCanceled, importReel, installYtdlp, runningImport, sweepTemp, ytdlpStatus } from './instagram'
+import type { MapDraft } from '../shared/mapedit'
+import { revealMapPreview, applyMapEdit, createMapPreview, renderMapAgain, stopMapPreview } from './mappreview'
 import { draftCategory, generateVideoPrompt, refineGoal } from './refai'
-import { saveVideoPrompt, createBoard, listBoards, renameBoard, saveGoal, deleteCategory as deleteRefCategory, saveCategory as saveRefCategory, addFrame, addVideos as addRefVideos, removeFrame, removeVideo as removeRefVideo, setProgressListener, view as refView, ensureThumbs } from './refboard'
+import { revealPath, saveVideoPrompt, createBoard, listBoards, renameBoard, saveGoal, deleteCategory as deleteRefCategory, saveCategory as saveRefCategory, addFrame, addVideos as addRefVideos, removeFrame, removeVideo as removeRefVideo, setProgressListener, view as refView, ensureThumbs } from './refboard'
 import { previewView, renderPreview, stopPreview } from './preview'
 import { setupWhisper, whisperStatus } from './whisper'
 import { addFootage, generate, listTasks, removeTask, starTask, startPoller, transcribe } from './tasks'
@@ -131,8 +133,9 @@ app.whenReady().then(async () => {
 
   protocol.handle('locco', async (req) => {
     const { host, pathname } = new URL(req.url)
-    if (host !== 'media' && host !== 'uploads') return new Response('Not found', { status: 404 })
-    const path = join(dirs[host], basename(decodeURIComponent(pathname)))
+    if (host !== 'media' && host !== 'uploads' && host !== 'boards') return new Response('Not found', { status: 404 })
+    let path: string
+    try { path = host === 'boards' ? boardsPath(decodeURIComponent(pathname).replace(/^\/+/, '')) : join(dirs[host], basename(decodeURIComponent(pathname))) } catch { return new Response('Not found', { status: 404 }) }
     const size = await stat(path).then((s) => s.size, () => -1)
     if (size < 0) return new Response('Not found', { status: 404 })
     const headers = { 'Content-Type': mimeOf(path), 'Accept-Ranges': 'bytes' }
@@ -238,12 +241,26 @@ app.whenReady().then(async () => {
   ipcMain.handle('refboard:rename', (_e, id: string, name: string) => renameBoard(id, name))
   ipcMain.handle('refboard:get', (_e, boardId: string) => refView(boardId))
   ipcMain.handle('refboard:add', (_e, boardId: string, files: Attachment[]) => addRefVideos(boardId, files))
+  // "Show in Finder": selects the video's actual file (a new Instagram import in its board folder, or an older video in uploads).
+  // LOCCO_TEST_OPEN_LOG: automated checks record the path instead of opening Finder; not set in normal use.
+  ipcMain.handle('refboard:reveal', (_e, boardId: string, videoId: string) => {
+    const path = revealPath(boardId, videoId)
+    if (process.env.LOCCO_TEST_OPEN_LOG) appendFileSync(process.env.LOCCO_TEST_OPEN_LOG, `reveal:${path}\n`)
+    else shell.showItemInFolder(path)
+  })
   ipcMain.handle('refboard:thumbs', (_e, id: string) => void ensureThumbs(id))
   ipcMain.handle('refboard:frame', (_e, boardId: string, videoId: string, t: number) => addFrame(boardId, videoId, t))
   ipcMain.handle('refboard:unframe', (_e, boardId: string, id: string) => removeFrame(boardId, id))
   ipcMain.handle('refboard:goal', (_e, boardId: string, text: string) => saveGoal(boardId, text))
   ipcMain.handle('refboard:refine', (_e, text: string) => refineGoal(text))
   ipcMain.handle('refboard:video-save', (_e, boardId: string, v: { idea: string; skill: string; prompt: string }) => saveVideoPrompt(boardId, v))
+  // Map preview: the plan (one Claude request) and the render for the board it was started for; progress goes to the window with the board's id.
+  const mapProgress = (boardId: string) => (p: object) => win?.webContents.send('refboard:map-progress', { boardId, ...p })
+  ipcMain.handle('refboard:map-create', (_e, boardId: string, idea: string) => createMapPreview(boardId, idea, { progress: mapProgress(boardId) }))
+  ipcMain.handle('refboard:map-render', (_e, boardId: string) => renderMapAgain(boardId, { progress: mapProgress(boardId) }))
+  ipcMain.handle('refboard:map-apply', (_e, boardId: string, draft: MapDraft) => applyMapEdit(boardId, draft, { progress: mapProgress(boardId) }))
+  ipcMain.handle('refboard:map-reveal', (_e, boardId: string, file: string) => void revealMapPreview(boardId, file))
+  ipcMain.handle('refboard:map-stop', (_e, boardId: string) => stopMapPreview(boardId))
   ipcMain.handle('refboard:video-generate', (_e, boardId: string, idea: string, skill: string) => generateVideoPrompt(boardId, idea, skill))
   ipcMain.handle('refboard:draft', (_e, boardId: string, text: string, frameIds: string[]) => draftCategory(boardId, text, Array.isArray(frameIds) ? frameIds : []))
   // Instagram import: yt-dlp runs locally; progress goes to the window, and cancel stops the download and removes its temporary files.

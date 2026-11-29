@@ -3,11 +3,11 @@
 // original); thumbnails are small JPEGs made in the background; a picked frame is saved once, at the video's own resolution.
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, renameSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
-import type { Attachment, RefBoardInfo, RefBoardView, RefCategory, RefExport, RefFrame, RefVideo, RefVideoPrompt } from '../shared/types'
+import { copyFileSync, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import type { Attachment, RefBoardInfo, RefBoardView, RefCategory, RefExport, RefFrame, RefVideo, RefVideoPrompt, MapPreviewState } from '../shared/types'
 import { db, dirs } from './db'
-import { pathOf } from './media'
+import { boardsPath, pathOf } from './media'
 import { ffmpeg, probe, run } from './series'
 const smallOf = (file: string) => file.replace(/\.jpg$/, '-s.jpg')
 
@@ -81,7 +81,7 @@ async function makeThumbs(s: Stored) {
 
 // --- Boards ---
 
-type BoardRow = { id: string; name: string; goal: string | null; last_export: string | null; video_prompt: string | null; created_at: number; updated_at: number }
+type BoardRow = { id: string; name: string; goal: string | null; last_export: string | null; video_prompt: string | null; map_preview: string | null; folder: string | null; created_at: number; updated_at: number }
 const boardRow = (id: string) => {
   const r = db.prepare('SELECT * FROM ref_boards WHERE id = ?').get(id) as BoardRow | undefined
   if (!r) throw new Error('That board no longer exists.')
@@ -161,6 +161,19 @@ const frameIn = (boardId: string, frameId: string) => {
   return r
 }
 
+// The board's map preview as saved. A video whose file has gone is left out, so the window never offers one that can't play.
+function mapState(json: string | null): MapPreviewState | undefined {
+  if (!json) return undefined
+  const m = JSON.parse(json) as MapPreviewState
+  if (m.video && !existsSync(join(dirs.media, m.video.file))) delete m.video
+  return m
+}
+export const readMapPreview = (boardId: string): MapPreviewState | undefined => mapState((boardRow(boardId) as BoardRow).map_preview)
+export function saveMapPreview(boardId: string, m: MapPreviewState) {
+  boardRow(boardId)
+  db.prepare('UPDATE ref_boards SET map_preview = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(m), Date.now(), boardId)
+}
+
 // --- Reading ---
 
 export function view(boardId: string): RefBoardView {
@@ -175,6 +188,7 @@ export function view(boardId: string): RefBoardView {
   return {
     id: b.id, name: b.name, goal: b.goal ?? '', lastExport: b.last_export ? (JSON.parse(b.last_export) as RefExport) : undefined,
     videoPrompt: b.video_prompt ? (JSON.parse(b.video_prompt) as RefVideoPrompt) : undefined,
+    mapPreview: mapState(b.map_preview),
     videos: videos.map((s): RefVideo => ({ id: s.id, file: s.file, seconds: s.seconds, addedAt: s.addedAt, thumbs: ready(s), total: totalOf(s) })),
     // In the order of the videos, then by second: saving a frame takes a moment, so click order isn't a stable order.
     frames,
@@ -195,7 +209,7 @@ export async function addVideos(boardId: string, files: Attachment[]) {
   for (const a of files) {
     if (!a.mime.startsWith('video/')) throw new Error('Only videos can be added here.')
     if (!db.prepare('SELECT 1 FROM upload_scopes WHERE file = ? AND scope = ?').get(a.file, SCOPE)) throw new Error('That file wasn’t imported for the Reference Board.')
-    if (stored().some((v) => v.boardId === boardId && v.file.file === a.file)) continue
+    if (stored().some((v) => v.boardId === boardId && v.file.kind === 'uploads' && v.file.file === a.file)) continue
     const seconds = (await probe(pathOf({ kind: 'uploads', file: a.file }))).seconds
     if (!seconds) throw new Error(`“${a.name}” couldn’t be read as a video.`)
     const s: Stored = { id: randomUUID(), boardId, file: { kind: 'uploads', file: a.file, name: a.name, mime: a.mime }, seconds, addedAt: Date.now() }
@@ -206,6 +220,60 @@ export async function addVideos(boardId: string, files: Attachment[]) {
   return view(boardId)
 }
 
+// --- A board's folder ---
+
+// A folder name safe in Finder and in a path: no slashes or colons or control characters, no leading dots.
+const folderName = (name: string) => name
+  .replace(/[\/\\:]+/g, ' - ') // a slash or colon reads as a separator
+  .replace(/["*?<>|\u0000-\u001f]+/g, '') // other characters Finder or the path can't take are dropped
+  .replace(/\s+/g, ' ').replace(/( - )+/g, ' - ').replace(/^[.\s-]+|[.\s-]+$/g, '').slice(0, 60).trim() || 'Board'
+// Each board keeps its videos from Instagram in its own folder inside "Reference Boards", named like the board when the folder is first
+// made (with the board's short id added if that name is already taken, by another board or by anything on disk). The name is stored
+// with the board and never changes, so renaming a board can't move or break its files, and two boards can never share a folder.
+export function boardFolder(boardId: string) {
+  const b = boardRow(boardId)
+  if (b.folder) return b.folder
+  const taken = (db.prepare('SELECT folder FROM ref_boards WHERE folder IS NOT NULL').all() as { folder: string }[]).map((r) => r.folder.toLowerCase())
+  let name = folderName(b.name)
+  if (taken.includes(name.toLowerCase()) || existsSync(join(dirs.boards, name))) name = `${name} (${boardId.slice(0, 8)})`
+  db.prepare('UPDATE ref_boards SET folder = ? WHERE id = ?').run(name, boardId)
+  return name
+}
+
+// Adds a finished, QuickTime-compatible video to a board by copying it into that board's folder as `name`. Importing the same Reel again
+// into the same board finds the video that is already there and adds nothing; a file left in the folder after its video was removed from
+// the board is reused. Nothing is added unless the file can be read as a video.
+export async function addBoardVideo(boardId: string, src: string, name: string) {
+  boardRow(boardId)
+  const rel = `${boardFolder(boardId)}/${name}`
+  const dest = boardsPath(rel)
+  const existing = stored().find((v) => v.boardId === boardId && v.file.kind === 'boards' && v.file.file === rel)
+  let created = false
+  if (!existing || !existsSync(dest)) {
+    mkdirSync(dirname(dest), { recursive: true })
+    copyFileSync(src, `${dest}.part`)
+    renameSync(`${dest}.part`, dest)
+    created = true
+  }
+  if (!existing) {
+    const seconds = (await probe(dest)).seconds
+    if (!seconds) { if (created) rmSync(dest, { force: true }); throw new Error(`“${name}” couldn’t be read as a video.`) }
+    const s: Stored = { id: randomUUID(), boardId, file: { kind: 'boards', file: rel, name, mime: 'video/mp4' }, seconds, addedAt: Date.now() }
+    save(s)
+    ensureThumbs(s.id)
+  }
+  touch(boardId)
+  return view(boardId)
+}
+
+// Where a video really is, for "Show in Finder"; a clear error if the file is gone.
+export function revealPath(boardId: string, videoId: string) {
+  const s = videoIn(boardId, videoId)
+  const p = pathOf(s.file)
+  if (!existsSync(p)) throw new Error(`“${s.file.name}” isn’t at its saved place any more (${p}). It may have been moved or deleted.`)
+  return p
+}
+
 // Takes a video off its board with its thumbnails and picked frames. The copy in uploads stays while any board still uses the file.
 export function removeVideo(boardId: string, id: string) {
   const s = videoIn(boardId, id)
@@ -214,7 +282,8 @@ export function removeVideo(boardId: string, id: string) {
   db.prepare('DELETE FROM ref_frames WHERE video_id = ?').run(id)
   db.prepare('DELETE FROM ref_videos WHERE id = ?').run(id)
   for (let t = 0; t <= totalOf(s); t++) rmSync(join(dirs.media, thumbName(id, t)), { force: true })
-  if (!stored().some((v) => v.file.file === s.file.file)) db.prepare('DELETE FROM upload_scopes WHERE file = ? AND scope = ?').run(s.file.file, SCOPE)
+  // The copy in uploads stays while any board still uses it. A video in a board's folder is never deleted: it is your file.
+  if (s.file.kind === 'uploads' && !stored().some((v) => v.file.kind === 'uploads' && v.file.file === s.file.file)) db.prepare('DELETE FROM upload_scopes WHERE file = ? AND scope = ?').run(s.file.file, SCOPE)
   touch(boardId)
   return view(boardId)
 }

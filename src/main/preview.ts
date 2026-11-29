@@ -75,7 +75,7 @@ export function listCalls(chatId: string): AiCall[] {
     id: r.id, chatId: r.chat_id, step: r.step, model: r.model, inputTokens: r.input_tokens, outputTokens: r.output_tokens, cacheReadTokens: r.cache_read, cacheWriteTokens: r.cache_write, at: r.at,
   }))
 }
-function logCall(c: Omit<AiCall, 'id' | 'at'>) {
+export function logCall(c: Omit<AiCall, 'id' | 'at'>) {
   const id = randomUUID()
   db.prepare('INSERT INTO reel_ai_calls (id, chat_id, step, model, input_tokens, output_tokens, cache_read, cache_write, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(id, c.chatId, c.step, c.model, c.inputTokens, c.outputTokens, c.cacheReadTokens, c.cacheWriteTokens, Date.now())
@@ -157,14 +157,14 @@ export function timelineFor(m: Montage, script: RenderScript): Timeline {
 
 // Draws every frame in a hidden window and pipes them to ffmpeg. The window has no preload and no node, and loads only the
 // app's own preview page.
-export async function renderFrames(tl: Timeline, out: string, progress: (done: number, total: number) => void, signal: AbortSignal) {
+export async function renderFrames(tl: Pick<Timeline, 'fps' | 'frames'>, out: string, progress: (done: number, total: number) => void, signal: AbortSignal, page = 'preview.html') {
   const win = new BrowserWindow({ show: false, width: 540, height: 960, webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false } })
   let ff: ReturnType<typeof spawn> | undefined
   const stop = () => (ff?.kill(), win.destroy())
   signal.addEventListener('abort', stop)
   try {
-    if (process.env.ELECTRON_RENDERER_URL) await win.loadURL(`${process.env.ELECTRON_RENDERER_URL}/preview.html`)
-    else await win.loadFile(join(__dirname, '../renderer/preview.html'))
+    if (process.env.ELECTRON_RENDERER_URL) await win.loadURL(`${process.env.ELECTRON_RENDERER_URL}/${page}`)
+    else await win.loadFile(join(__dirname, '../renderer', page))
     const run = <T>(js: string) => win.webContents.executeJavaScript(js) as Promise<T>
     await run(`window.__preview.init(${JSON.stringify(tl)})`)
     ff = spawn(ffmpeg(), ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'image2pipe', '-framerate', String(tl.fps), '-c:v', 'png', '-i', '-', '-an',

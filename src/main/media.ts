@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
-import { basename, extname, join } from 'node:path'
+import { basename, extname, join, resolve, sep } from 'node:path'
 import type { Attachment, Ref } from '../shared/types'
 import { db, dirs } from './db'
 import { upload } from './kie'
@@ -13,7 +13,15 @@ const MIME: Record<string, string> = {
 export const mimeOf = (file: string) => MIME[extname(file).toLowerCase()] ?? 'application/octet-stream'
 const extOf = (mime: string | null) => Object.entries(MIME).find(([, m]) => m === mime?.split(';')[0])?.[0] ?? ''
 
+// A path inside the Reference Boards folder; anything that would step outside it ("..", an absolute path) is refused.
+export function boardsPath(rel: string) {
+  const root = resolve(dirs.boards)
+  const full = resolve(root, rel)
+  if (!rel || !full.startsWith(root + sep)) throw new Error('Not a locco file.')
+  return full
+}
 export const pathOf = (ref: Ref) => {
+  if (ref.kind === 'boards') return boardsPath(ref.file)
   if (ref.kind !== 'media' && ref.kind !== 'uploads') throw new Error('Not a locco file.')
   return join(dirs[ref.kind], basename(ref.file))
 }

@@ -1,4 +1,5 @@
-export type Ref = { kind: 'uploads' | 'media'; file: string }
+// 'boards': a file inside the Reference Boards folder; `file` is then its path in that folder ("Map/instagram-abc.mp4").
+export type Ref = { kind: 'uploads' | 'media' | 'boards'; file: string }
 export type Attachment = Ref & { name: string; mime: string }
 
 // summaryUpto: messages up to this time are condensed into a summary for the model (long chats).
@@ -506,4 +507,24 @@ export type RefExport = { path: string; goal: string; pages: number; bytes: numb
 // The board's "Make your first video" work: the idea typed, the skill's name in Claude chat (optional) and the prompt made for it.
 export type RefVideoPrompt = { idea: string; skill: string; prompt: string; at: number }
 // goal: what kind of videos the board is for and what its references should teach (saved with the board, goes into the PDF).
-export type RefBoardView = { id: string; name: string; videos: RefVideo[]; frames: RefFrame[]; categories: RefCategory[]; goal: string; lastExport?: RefExport; videoPrompt?: RefVideoPrompt }
+export type RefBoardView = { id: string; name: string; videos: RefVideo[]; frames: RefFrame[]; categories: RefCategory[]; goal: string; lastExport?: RefExport; videoPrompt?: RefVideoPrompt; mapPreview?: MapPreviewState }
+
+// --- Map preview (Video Workspace) ---
+
+// A place the map preview can draw: a country, a region (a real polygon) or a place (a point). `name` is the canonical name.
+export type LocationRef = { kind: 'country' | 'region' | 'place'; name: string }
+export type MapScene = {
+  seconds: number
+  view: { action: 'broad' | 'zoom' | 'pan'; to?: LocationRef; span: number } // span: degrees of longitude across the screen
+  highlights: LocationRef[]
+  labels: { text: string; at: LocationRef }[]
+  caption: string
+  emphasis?: string // a word of the caption shown in the accent colour
+  highlightColor?: string // #RRGGBB fill of this scene's highlights (the palette's accent when absent)
+}
+export type MapPlan = { language: string; palette?: Partial<RenderPalette>; scenes: MapScene[]; notes: string }
+export type MapPreviewVideo = { plan?: MapPlan; idea?: string; file: string; seconds: number; width: number; height: number; fps: number; frames: number; renderedAt: number; renderMs: number; planAt: number }
+export type MapCall = { model: string; inputTokens: number; outputTokens: number; at: number }
+// The board's latest map preview: the idea it was made for, the validated plan, and the latest successful video (which may come from an
+// earlier plan if a newer plan's render failed: `video.planAt` says which).
+export type MapPreviewState = { idea: string; plan: MapPlan; planAt: number; editedAt?: number; calls: MapCall[]; video?: MapPreviewVideo }

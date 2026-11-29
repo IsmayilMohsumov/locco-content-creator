@@ -1,10 +1,11 @@
-import { Check, ChevronDown, ChevronRight, Film, Link2, Pause, Pencil, Play, Plus, Trash2, Upload, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Film, FolderOpen, Link2, Pause, Pencil, Play, Plus, Trash2, Upload, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { stamp } from '../../shared/stamp'
 import type { RefBoardInfo, RefBoardView, RefCategory, RefFrame, RefVideo, RefVideoPrompt } from '../../shared/types'
 import { ACCEPT_VIDEO, api, errMsg, load, mediaUrl, save, toAttachments } from './lib'
 import { ErrorText, Header } from './ui'
-import { VideoWorkspace, type VideoDone } from './VideoWorkspace'
+import type { MapDraft } from '../../shared/mapedit'
+import { VideoWorkspace, type MapDone, type MapWork, type VideoDone } from './VideoWorkspace'
 
 type HeaderProps = { collapsed: boolean; onExpand: () => void }
 
@@ -37,6 +38,10 @@ export function RefBoardPage({ header }: { header: HeaderProps }) {
   const activeRef = useRef<string | null>(null)
   const [videoGenerating, setVideoGenerating] = useState<Set<string>>(new Set())
   const [videoDone, setVideoDone] = useState<Record<string, VideoDone>>({})
+  const [mapWork, setMapWork] = useState<Record<string, MapWork>>({}) // map previews being made, by the board they were started for
+  const [mapDone, setMapDone] = useState<Record<string, MapDone>>({})
+  const [mapEdits, setMapEdits] = useState<Record<string, MapDraft>>({}) // open map editors with their unapplied edits, by board: kept when a render fails, dropped on Cancel or success
+  const [mapTicks, setMapTicks] = useState<Record<string, number>>({})
 
   const refreshBoards = () => api.refBoards().then((list) => { setBoards(list); setActiveId((id) => (list.some((b) => b.id === id) ? id : list[0]?.id ?? null)); return list })
   useEffect(() => void refreshBoards(), [])
@@ -69,6 +74,24 @@ export function RefBoardPage({ header }: { header: HeaderProps }) {
       setVideoGenerating((s) => (s.delete(boardId), new Set(s)))
     }
   }
+  // "Create visual preview" and "Render again" are run from here as well: progress and the result belong to the board they were started for.
+  useEffect(() => api.onMapProgress((p) => setMapWork((w) => (w[p.boardId] ? { ...w, [p.boardId]: { ...w[p.boardId], phase: p.phase, text: p.text, done: p.done, total: p.total } } : w))), [])
+  const runMap = async (boardId: string, again: boolean, job: () => Promise<unknown>) => {
+    setMapWork((w) => ({ ...w, [boardId]: { phase: again ? 'rendering' : 'planning', text: again ? 'Drawing frames…' : 'Asking Claude for a plan…', again } }))
+    try {
+      await job()
+      setMapDone((d) => ({ ...d, [boardId]: { n: Date.now() } }))
+    } catch (e) {
+      setMapDone((d) => ({ ...d, [boardId]: { n: Date.now(), error: errMsg(e) } }))
+    } finally {
+      setMapWork((w) => { const { [boardId]: _gone, ...rest } = w; return rest })
+      setMapTicks((t) => ({ ...t, [boardId]: (t[boardId] ?? 0) + 1 })) // the workspace reloads the board's saved preview
+    }
+  }
+  const startMap = (boardId: string, idea: string) => runMap(boardId, false, () => api.createMapPreview(boardId, idea))
+  const setEditDraft = (boardId: string, d: MapDraft | null) => setMapEdits((m) => { const { [boardId]: _old, ...rest } = m; return d ? { ...rest, [boardId]: d } : rest })
+  const applyEdit = (boardId: string, draft: MapDraft) => runMap(boardId, true, async () => { await api.applyMapEdits(boardId, draft); setEditDraft(boardId, null) })
+  const renderMapAgain = (boardId: string) => runMap(boardId, true, () => api.renderMapPreviewAgain(boardId))
   const submitName = async () => {
     setNameError('')
     try {
@@ -104,8 +127,10 @@ export function RefBoardPage({ header }: { header: HeaderProps }) {
   return (
     <div className="@container relative flex h-full flex-col">
       {inWorkspace ? (
-        <VideoWorkspace key={active.id} boardId={active.id} header={header} onBack={() => setWorkspaceId(null)} exportTick={exportTicks[active.id] ?? 0}
-          generating={videoGenerating.has(active.id)} videoDone={videoDone[active.id] ?? null} startVideo={startVideo} />
+        <VideoWorkspace key={active.id} boardId={active.id} header={header} onBack={() => setWorkspaceId(null)} exportTick={(exportTicks[active.id] ?? 0) + (mapTicks[active.id] ?? 0)}
+          generating={videoGenerating.has(active.id)} videoDone={videoDone[active.id] ?? null} startVideo={startVideo}
+          mapWork={mapWork[active.id] ?? null} mapDone={mapDone[active.id] ?? null} startMap={startMap} renderMapAgain={renderMapAgain}
+          editDraft={mapEdits[active.id] ?? null} setEditDraft={setEditDraft} applyEdit={applyEdit} />
       ) : (
         <BoardView key={active.id} boardId={active.id} boardName={active.name} header={header} picker={picker} exporting={exportingIds.has(active.id)} exportTick={exportTicks[active.id] ?? 0} startExport={startExport}
           igOpen={igOpen} onToggleIg={() => setIgOpen((o) => !o)} incoming={incoming} onOpenWorkspace={() => setWorkspaceId(active.id)} />
@@ -283,6 +308,7 @@ function BoardView({ boardId, boardName, header, picker: boardPicker, exporting,
                 <select id="video-picker" value={open.id} onChange={(e) => setOpenId(e.target.value)} className="h-9 min-w-0 flex-1 rounded-full border border-line bg-bg px-3 text-[13px]" aria-label="Video">
                   {videos.map((v) => <option key={v.id} value={v.id}>{v.file.name} · {stamp(Math.round(v.seconds) * 1000)} · {frames.filter((f) => f.videoId === v.id).length} frames</option>)}
                 </select>
+                <button type="button" id="show-in-finder" onClick={() => void api.revealRefVideo(boardId, open.id).then(() => setError(''), (e) => setError(errMsg(e)))} className={`${pill} h-9 shrink-0`} title="Show this video's file in Finder"><FolderOpen size={13} /> Show in Finder</button>
                 <button type="button" id="upload-videos" disabled={!!busy} onClick={() => picker.current?.click()} className={`${pill} h-9 shrink-0`}><Upload size={13} /> Upload videos</button>
                 <button type="button" id="import-instagram" onClick={onToggleIg} className={`${pill} h-9 shrink-0`}><Link2 size={13} /> Import from Instagram</button>
                 {removing ? (

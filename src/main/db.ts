@@ -4,11 +4,11 @@ import { basename, join } from 'node:path'
 import type { UsageRow } from '../shared/types'
 
 // Everything locco keeps lives in ~/Library/Application Support/locco: locco.db, media/ (results), uploads/ (your attachments).
-export const dirs = { root: '', media: '', uploads: '' }
+export const dirs = { root: '', media: '', uploads: '', boards: '' }
 export let db: DatabaseSync
 
 export function openDb(root: string) {
-  Object.assign(dirs, { root, media: join(root, 'media'), uploads: join(root, 'uploads') })
+  Object.assign(dirs, { root, media: join(root, 'media'), uploads: join(root, 'uploads'), boards: join(root, 'Reference Boards') })
   mkdirSync(dirs.media, { recursive: true })
   mkdirSync(dirs.uploads, { recursive: true })
   db = new DatabaseSync(join(root, 'locco.db'))
@@ -68,7 +68,9 @@ export function openDb(root: string) {
   // Reference Boards: videos and categories belong to a board (a frame belongs to its video's board). Everything saved before boards
   // existed moves into one board, "My Reference Board", with its goal. Safe to run again: the board is created once (fixed id) and only
   // rows with no board yet are assigned to it.
+  addColumn('ref_boards', 'folder', 'TEXT') // the board's folder inside Reference Boards, fixed when it is first made (a rename never moves it)
   addColumn('ref_boards', 'video_prompt', 'TEXT') // the idea, skill name and prompt for the board's first video
+  addColumn('ref_boards', 'map_preview', 'TEXT') // the board's map preview: idea, validated plan and latest successful video
   addColumn('ref_videos', 'board_id', 'TEXT')
   addColumn('ref_categories', 'board_id', 'TEXT')
   {

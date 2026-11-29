@@ -5,7 +5,6 @@
 import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, chmodSync, renameSync, createWriteStream } from 'node:fs'
-import { readFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { promisify } from 'node:util'
@@ -13,9 +12,8 @@ import { pipeline } from 'node:stream/promises'
 import { Readable } from 'node:stream'
 import type { RefBoardView } from '../shared/types'
 import { dirs } from './db'
-import { addVideos, SCOPE, view } from './refboard'
+import { addBoardVideo, view } from './refboard'
 import { ffmpeg } from './series'
-import { saveUpload } from './media'
 import { normalizeVideo } from './normalize'
 
 const run = promisify(execFile)
@@ -150,12 +148,10 @@ export async function importReel(boardId: string, input: string, progress: (text
     }
     if (stopped()) throw new ImportCanceled()
     progress('Adding it to the board…')
-    // The page's own import: stored by content in uploads under this page's scope, then added to the board.
-    const bytes = await readFile(fixed)
-    const att = await saveUpload(`instagram-${link.code}.mp4`, 'video/mp4', bytes, SCOPE)
-    const before = new Set(view(boardId).videos.map((v) => v.id))
-    const board = await addVideos(boardId, [att])
-    const added = board.videos.find((v) => !before.has(v.id)) ?? board.videos.find((v) => v.file.file === att.file)
+    // Saved in the board's own folder in Reference Boards (the board the import was started from), by the board's id-stable folder.
+    const rel = `instagram-${link.code}.mp4`
+    const board = await addBoardVideo(boardId, fixed, rel)
+    const added = board.videos.find((v) => v.file.kind === 'boards' && v.file.file.endsWith(`/${rel}`))
     if (!added) throw new Error('the video couldn’t be added')
     return { board, videoId: added.id }
   } finally {

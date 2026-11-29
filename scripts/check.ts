@@ -6,6 +6,11 @@ import { estimate, priceLabel } from '../src/shared/prices'
 import { clipFor, clipLength, split, starts, timing } from '../src/shared/timing'
 import { atempo, audible, duration, EDIT_VERSION, keyAt, overlap, setKeyed, sizeOf, toggleKey, valueAt, itemLength, layout, litWord, MAIN, removeItems, snap, splitAt, splitClip, toFrame, upgrade } from '../src/shared/timeline'
 import type { Attachment, Item, MediaKind } from '../src/shared/types'
+import { buildMapTimeline, validateMapPlan } from '../src/shared/mapplan'
+import { buildPreviewPrompt, NO_SKILL, planBehind } from '../src/shared/mapprompt'
+import { checkDraft, draftFrom } from '../src/shared/mapedit'
+import { COUNTRIES, PLACES, REGIONS, resolveLocation } from '../src/shared/maplocations'
+import topology from 'world-atlas/countries-10m.json'
 
 const img = (file: string): Attachment => ({ kind: 'uploads', file, name: file, mime: 'image/png' })
 const model = (id: string) => MEDIA_MODELS.find((m) => m.id === id)!
@@ -224,5 +229,50 @@ assert.equal(veo.input.duration, '8')
 const grok = buildInput(model('grok-imagine'), { mode: 'spicy', resolution: '1080p' }, { image_urls: [a, b] })
 assert.deepEqual([grok.input.mode, grok.input.resolution], ['normal', '720p'])
 assert.deepEqual(buildInput(model('grok-imagine'), { mode: 'spicy' }, {}).notes, [])
+
+// Map preview: every supported country is in the bundled data, Kaliningrad is a real polygon of Russia's, names resolve across spellings,
+// and the validator refuses what can't be drawn instead of replacing it.
+{
+  const names = new Set<string>((topology as any).objects.countries.geometries.map((g: any) => g.properties.name))
+  for (const c of COUNTRIES) assert.ok(names.has(c), `no map data for ${c}`)
+  assert.deepEqual([resolveLocation('Polşa'), resolveLocation('POLSKA'), resolveLocation('kalininqrad'), resolveLocation('Kaliningrad (city)'), resolveLocation('Atlantis')],
+    [{ kind: 'country', name: 'Poland' }, { kind: 'country', name: 'Poland' }, { kind: 'region', name: 'Kaliningrad' }, { kind: 'place', name: 'Kaliningrad (city)' }, null])
+  assert.ok(Object.keys(REGIONS).includes('Kaliningrad') && PLACES.Warsaw)
+  const good = { language: 'Azerbaijani', scenes: [
+    { seconds: 3, view: { action: 'broad', span: 70 }, highlights: [{ kind: 'country', name: 'Poland' }], labels: [{ text: 'Polşa', at: { kind: 'country', name: 'Poland' } }], caption: 'Polşa və Rusiya', emphasis: 'Rusiya' },
+    { seconds: 5, view: { action: 'zoom', to: { kind: 'region', name: 'Kaliningrad' }, span: 5 }, highlights: [{ kind: 'region', name: 'Kaliningrad' }], labels: [], caption: 'Kalininqrad' },
+  ] }
+  const ok = validateMapPlan(good)
+  assert.ok(ok.plan && !ok.error && ok.plan.scenes.length === 2)
+  const tl = buildMapTimeline(ok.plan!)
+  assert.ok(tl.duration >= 8 && tl.duration <= 12 && tl.frames === Math.round(tl.duration * 30), 'duration is in range')
+  assert.equal(validateMapPlan({ ...good, scenes: [...good.scenes, good.scenes[0], good.scenes[0]] }).plan, undefined) // four scenes
+  const bad = validateMapPlan({ ...good, scenes: [good.scenes[0], { ...good.scenes[1], highlights: [{ kind: 'country', name: 'Atlantis' }] }] })
+  assert.ok(!bad.plan && bad.unsupported.includes('Atlantis') && /Atlantis/.test(bad.error!), 'an unsupported location refuses the plan')
+  assert.ok(!validateMapPlan({ ...good, unsupported: ['Narnia'] }).plan, 'a location Claude itself reports unsupported refuses the plan')
+  // Editing: a draft is checked with the planner's rules; each error is keyed to its field; nothing is repaired silently.
+  const base = ok.plan!, d0 = draftFrom(base)
+  const edit = (i: number, k: string, v: string) => d0.map((x, n) => (n === i ? { ...x, [k]: v } : x))
+  assert.deepEqual(Object.keys(checkDraft(base, d0).errors), [], 'an unchanged draft is valid')
+  const e1 = checkDraft(base, edit(1, 'caption', 'Yeni başlıq')); assert.equal(e1.plan!.scenes[1].caption, 'Yeni başlıq'); assert.equal(e1.plan!.scenes[0].caption, base.scenes[0].caption)
+  assert.equal(checkDraft(base, edit(1, 'color', '#1E90FF')).plan!.scenes[1].highlightColor, '#1E90FF')
+  assert.ok(checkDraft(base, edit(1, 'color', 'blue')).errors['1.color'] && checkDraft(base, edit(0, 'caption', '  ')).errors['0.caption'] && checkDraft(base, edit(1, 'caption', 'x'.repeat(81))).errors['1.caption'])
+  assert.ok(checkDraft(base, edit(1, 'target', 'Atlantis')).errors['1.target'] && checkDraft(base, edit(1, 'target', '')).errors['1.target'], 'unsupported or missing target')
+  assert.equal(checkDraft(base, edit(1, 'target', 'Poland')).plan!.scenes[1].view.to!.name, 'Poland')
+  assert.ok(checkDraft(base, edit(1, 'span', '0.5')).errors['1.span'] && checkDraft(base, edit(1, 'span', 'abc')).errors['1.span'] && checkDraft(base, edit(0, 'span', '5')).errors['0.span'])
+  assert.ok(checkDraft(base, edit(1, 'seconds', '9')).errors['1.seconds'] && checkDraft(base, edit(1, 'seconds', '2.5')).errors.total, 'per scene range and total range')
+  assert.equal(checkDraft(base, edit(1, 'seconds', '6')).plan!.scenes[1].seconds, 6)
+  // The prompt for Claude Web: built from the plan behind the video, skill named exactly or the fallback wording, silent preview vs the idea's scope.
+  const edited = checkDraft(base, edit(1, 'color', '#1E90FF')).plan!
+  const pr = buildPreviewPrompt({ idea: 'MY IDEA', skill: ' /my-skill ', plan: edited, seconds: 10.5 })
+  assert.ok(pr.startsWith('Use /my-skill to create the full Reel') && pr.includes('MY IDEA') && pr.includes('#1E90FF') && pr.includes('“Kalininqrad”') && pr.includes('Scene 2 · 3 s–8 s') && pr.includes('first 2.4 s'), 'prompt carries skill, idea, colour, caption, timing')
+  assert.ok(pr.includes('silent') && /sets the scope/.test(pr) && buildPreviewPrompt({ idea: 'x', skill: '', plan: base, seconds: 8 }).startsWith(`Use ${NO_SKILL} to create`))
+  const mv = { idea: 'new idea', plan: edited, planAt: 200, calls: [], video: { file: 'a.mp4', seconds: 8, width: 1080, height: 1920, fps: 30, frames: 240, renderedAt: 1, renderMs: 1, planAt: 100, plan: base, idea: 'old idea' } }
+  const behind = planBehind(mv) as any; assert.ok(behind.plan === base && behind.idea === 'old idea', 'a newer plan never replaces the plan behind the video')
+  assert.ok('missing' in planBehind({ ...mv, video: { ...mv.video, plan: undefined, idea: undefined } }), 'an old video of an older plan has nothing to describe')
+  assert.ok('plan' in planBehind({ ...mv, planAt: 100, video: { ...mv.video, plan: undefined, idea: undefined } }) && 'missing' in planBehind({ ...mv, video: undefined }))
+  const long = validateMapPlan({ ...good, scenes: good.scenes.map((x) => ({ ...x, seconds: 1 })) })
+  assert.ok(long.plan && long.plan.scenes.reduce((a, x) => a + x.seconds, 0) >= 8 && long.repairs.length > 0, 'too-short scenes are scaled up to the minimum and reported')
+}
 
 console.log(`\nAll checks passed. ${generators('image').length + generators('video').length + generators('audio').length} models, ${unpriced} without a price.`)

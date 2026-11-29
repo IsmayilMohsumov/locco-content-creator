@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { MapDraft } from '../shared/mapedit'
 import type { Attachment, Character, Chat, ChatEvent, ChatHit, EditProject, Episode, GenerateRequest, MediaKind, Message, Project, ProjectRender, Ref, RenderRequest, ReviewIssue, Scene, SendRequest, Series, ShotPlan, Settings, Skill, SkillInputs, MontageView, PreviewView, RefBoardInfo, RefBoardView, RefExport, RefVideoPrompt, VisualElement, SkillText, SkillWhere, Task, UsageRow, WhisperStatus } from '../shared/types'
 
 type Voice = { id: string; name: string; about: string; premade?: boolean }
@@ -68,8 +69,19 @@ const api = {
   pickRefFrame: (boardId: string, videoId: string, t: number): Promise<RefBoardView> => ipcRenderer.invoke('refboard:frame', boardId, videoId, t),
   removeRefFrame: (boardId: string, id: string): Promise<RefBoardView> => ipcRenderer.invoke('refboard:unframe', boardId, id),
   saveRefGoal: (boardId: string, text: string): Promise<RefBoardView> => ipcRenderer.invoke('refboard:goal', boardId, text),
+  revealRefVideo: (boardId: string, videoId: string): Promise<void> => ipcRenderer.invoke('refboard:reveal', boardId, videoId),
   openRefPdf: (boardId: string): Promise<void> => ipcRenderer.invoke('refboard:open-pdf', boardId),
   saveRefVideoPrompt: (boardId: string, v: { idea: string; skill: string; prompt: string }): Promise<RefBoardView> => ipcRenderer.invoke('refboard:video-save', boardId, v),
+  createMapPreview: (boardId: string, idea: string): Promise<RefBoardView> => ipcRenderer.invoke('refboard:map-create', boardId, idea),
+  renderMapPreviewAgain: (boardId: string): Promise<RefBoardView> => ipcRenderer.invoke('refboard:map-render', boardId),
+  applyMapEdits: (boardId: string, draft: MapDraft): Promise<RefBoardView> => ipcRenderer.invoke('refboard:map-apply', boardId, draft),
+  revealMapPreview: (boardId: string, file: string): Promise<void> => ipcRenderer.invoke('refboard:map-reveal', boardId, file),
+  stopMapPreview: (boardId: string): Promise<void> => ipcRenderer.invoke('refboard:map-stop', boardId),
+  onMapProgress: (cb: (p: { boardId: string; phase: 'planning' | 'rendering'; text: string; done?: number; total?: number }) => void) => {
+    const f = (_e: unknown, p: any) => cb(p)
+    ipcRenderer.on('refboard:map-progress', f)
+    return () => void ipcRenderer.removeListener('refboard:map-progress', f)
+  },
   generateRefVideoPrompt: (boardId: string, idea: string, skill: string): Promise<RefVideoPrompt> => ipcRenderer.invoke('refboard:video-generate', boardId, idea, skill),
   refineRefGoal: (text: string): Promise<{ goal: string }> => ipcRenderer.invoke('refboard:refine', text),
   draftRefCategory: (boardId: string, text: string, frameIds: string[]): Promise<{ name: string; description: string }> => ipcRenderer.invoke('refboard:draft', boardId, text, frameIds),

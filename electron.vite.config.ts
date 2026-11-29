@@ -9,6 +9,6 @@ export default defineConfig({
   // The window and the hidden page that draws a Reel's silent preview.
   renderer: {
     plugins: [react(), tailwindcss()],
-    build: { rollupOptions: { input: { index: resolve('src/renderer/index.html'), preview: resolve('src/renderer/preview.html') } } },
+    build: { rollupOptions: { input: { index: resolve('src/renderer/index.html'), preview: resolve('src/renderer/preview.html'), map: resolve('src/renderer/map.html') } } },
   },
 })
